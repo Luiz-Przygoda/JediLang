@@ -2,12 +2,13 @@
 
 Linguagem de programação temática de Star Wars, com compilador escrito em Python, desenvolvida para a disciplina de Compiladores.
 
-O compilador ([Jedilang/Jedilang.py](Jedilang/Jedilang.py)) passa por quatro fases:
+O compilador ([Jedilang/Jedilang.py](Jedilang/Jedilang.py)) passa por cinco fases:
 
 1. **Análise léxica**: gera tokens com linha e coluna.
 2. **Análise sintática**: parser LL(1) que monta a AST e se recupera de erros em modo pânico.
 3. **Análise semântica**: tabela de símbolos com escopos aninhados (pilha de tabelas hash) e verificações de declarações, tipos, coerções e funções, usando o padrão Visitor.
-4. **Interpretador**: executa a AST, só quando não há erros.
+4. **Geração de código intermediário (TAC)**: percorre a AST em pós-ordem e emite instruções de três endereços (`x = y op z`) com temporários `t1, t2, ...`, rótulos e saltos para `if`/`for`, e `param`/`call`/`return` para funções. Só roda quando não há erros.
+5. **Interpretador**: executa a AST, só quando não há erros.
 
 ## Como executar
 
@@ -38,3 +39,6 @@ O dicionário completo da linguagem está em [Jedilang/pergaminho_do_jedi.txt](J
 | `Jedilang/testes/semantico_valido_funcoes.txt` | `DESTINY`, recursão e chamadas em expressões |
 | `Jedilang/testes/semantico_erros.txt` | Todos os erros semânticos relatados em uma única passada |
 | `Jedilang/testes/sintatico_erros.txt` | Recuperação de erros sintáticos e léxicos |
+| `Jedilang/testes/tac_expressoes.txt` | TAC de `d = (a + b) * c` (teste do slide) |
+| `Jedilang/testes/tac_funcoes.txt` | TAC de funções: rótulo, `param`, `call`, `return` e chamada aninhada |
+| `Jedilang/testes/tac_controle.txt` | TAC de `if/else` e `for`: rótulos, `ifFalse` e `goto` |
