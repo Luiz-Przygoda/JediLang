@@ -7,7 +7,7 @@ Guia para a apresentação final de Compiladores. Todos os nomes de classes e fu
 1. [Visão geral: as 5 fases](#1-visão-geral-as-5-fases)
 2. [Cada fase no código](#2-cada-fase-no-código)
 3. [Semântico em detalhe](#3-semântico-em-detalhe)
-4. [TAC em detalhe](#4-tac-em-detalhe)
+4. [TAC em detalhe](#4-tac-em-detalhe) (inclui [do TAC ao assembly MIPS](#do-tac-ao-assembly-mips))
 5. [Roteiro de apresentação (10 minutos)](#5-roteiro-de-apresentação-10-minutos)
 6. [15 perguntas prováveis](#6-15-perguntas-prováveis)
 7. [Limitações conhecidas](#7-limitações-conhecidas)
@@ -30,6 +30,9 @@ AST DECORADA (+ TipoInferido, Coercoes, Assinatura)  +  TabelaSimbolos
    │  4. TAC ────────────── GeradorTAC.gerar()              (só se 0 erros)
    ▼
 lista de InstrucaoTAC  →  "t1 = a + b", "ifFalse t1 goto .L1", ...
+   │  4.1 ASSEMBLY ──────── GeradorMIPS.gerar()             (só se 0 erros)
+   ▼
+programa MIPS (.asm)   →  "lw $t0, var_a", "add $t2, $t0, $t1", ...  (roda no simulador MARS)
 
 AST DECORADA
    │  5. EXECUÇÃO ───────── InterpretadorJedilang.executar() (só se 0 erros)
@@ -41,9 +44,9 @@ Três pontos que costumam virar pergunta:
 
 - **Um relatório para todas as fases.** `RelatorioDiagnosticos` (seção 0) junta erros e avisos de todas as fases com linha e coluna. A compilação não para no primeiro erro, e o relatório sai ordenado por posição, com um `^` embaixo da coluna.
 - **Portas entre as fases.** O "main" (seção 6) só chama o semântico se léxico e sintático terminaram sem erro. TAC e interpretador só rodam se não houver nenhum erro. **Avisos não bloqueiam nada.**
-- **O interpretador executa a AST, não o TAC.** O TAC é gerado e impresso para mostrar a representação intermediária, que é o que um back-end usaria para gerar código de máquina.
+- **O interpretador executa a AST, não o TAC.** O TAC é a representação intermediária; a partir dele, o `GeradorMIPS` (seção 4.1 do código) gera o assembly MIPS, que é o código final. O assembly é impresso e salvo num `.asm` ao lado do arquivo-fonte, para rodar no simulador MARS.
 
-Ordem da saída de cada execução: contagem de tokens → diagnósticos → TAC → execução → AST em JSON → tabela de símbolos. O processo termina com código 0 se não houve erro e 1 se houve.
+Ordem da saída de cada execução: contagem de tokens → diagnósticos → TAC → assembly MIPS → execução → AST em JSON → tabela de símbolos. O processo termina com código 0 se não houve erro e 1 se houve.
 
 ---
 
@@ -133,12 +136,27 @@ FORCE_FLOW d = (a + b) * c;   →   t1 = a + b
                                   d = t2
 ```
 
+### Fase 4.1: Código final / assembly MIPS (seção 4.1)
+
+| Nome | O que faz |
+|---|---|
+| `GeradorMIPS` | Traduz cada instrução TAC em algumas instruções MIPS: `traduzir()` (escolhe pelo `op`), `traduzir_aritmetica()`, `traduzir_comparacao()`, `traduzir_print()`, `prologo()`/`epilogo()` (frame da função). |
+| `GeradorTAC.tipos` / `.funcoes` | Anotações que o GeradorTAC agora guarda para o back-end: o tipo de cada nome do TAC e os parâmetros/retorno de cada função. O texto do TAC não muda. |
+
+```
+t1 = a + b   →   lw   $t0, var_a
+                 lw   $t1, var_b
+                 add  $t2, $t0, $t1
+                 sw   $t2, var_t1
+```
+
 ### Fase 5: Interpretador (seção 5)
 
 | Nome | O que faz |
 |---|---|
 | `InterpretadorJedilang` | Percorre a AST: `executar_statement` (comandos), `avaliar_expressao` (expressões), `chamar_funcao`. |
 | `RetornoFuncao` | Exceção que implementa `BECOME_ONE`: sai de qualquer profundidade de if/for e volta para `chamar_funcao`. |
+| `escopos` | Memória em **pilha de escopos** (lista de dicts), como a tabela de símbolos: `declarar` grava no topo, `atribuir` altera onde a variável existe, `buscar` vai do topo ao global. `executar_bloco` empilha e desempilha um escopo para cada bloco de if/else e corpo de for. |
 
 ```
 COUNCIL_ORDER KYBER_CRYSTAL fatorial(KYBER_CRYSTAL n) {
@@ -149,7 +167,7 @@ FORCE_FLOW f5 = fatorial(5) + 0.5;
 TRANSMIT_HOLO(f5);                       → 📡 [HOLOGRAMA]: 120.5
 ```
 
-Em `chamar_funcao`, os argumentos são avaliados **antes** de trocar a memória. Os valores antigos dos parâmetros ficam em `estado_anterior` e são restaurados no `finally`. É isso que faz a recursão funcionar.
+Em `chamar_funcao`, os argumentos são avaliados **antes** de trocar a memória. Depois a pilha vira `[global, escopo dos parâmetros]`: a função vê as globais e os próprios parâmetros, mas não as locais de quem chamou (escopo léxico). No `finally`, a pilha de quem chamou volta. É isso que faz a recursão funcionar.
 
 ---
 
@@ -354,6 +372,84 @@ media(base, taxa);     →  t5 = int2float base ; param t5 ; ...     (argumento)
 BECOME_ONE (a + b) / 2 →  t9 = a + b ; t10 = t9 / 2.0              (literal: sem instrução)
 ```
 
+### Do TAC ao assembly MIPS
+
+O `GeradorMIPS` é o **back-end**: transforma o TAC em assembly de um processador real, o MIPS de 32 bits. O arquivo `.asm` gerado roda no simulador **MARS** (programa Java usado nas disciplinas de Arquitetura).
+
+**Estratégia: uma instrução TAC por vez.** Todo nome do TAC (variável ou temporário) mora na **memória**. Para cada instrução TAC: carrega os operandos em registradores, faz a operação e guarda o resultado de volta. É o "gerador de código simples" do livro do Dragão, sem alocação de registradores. O código fica longo, mas cada trecho MIPS vem com a instrução TAC de origem como comentário, então dá para conferir linha a linha.
+
+`d = (a + b) * c` ([testes/tac_expressoes.txt](Jedilang/testes/tac_expressoes.txt) → `tac_expressoes.asm`):
+
+```
+TAC              MIPS
+a = 5        →   li   $t0, 5            # constante direto no registrador
+                 sw   $t0, var_a        # guarda na variável a (seção .data)
+t1 = a + b   →   lw   $t0, var_a        # load: memória → registrador
+                 lw   $t1, var_b
+                 add  $t2, $t0, $t1     # a operação acontece nos registradores
+                 sw   $t2, var_t1       # store: registrador → memória
+t2 = t1 * c  →   lw   $t0, var_t1 ; lw $t1, var_c ; mul $t2, $t0, $t1 ; sw $t2, var_t2
+d = t2       →   lw   $t0, var_t2 ; sw $t0, var_d
+print d      →   lw   $a0, var_d ; li $v0, 1 ; syscall        # syscall 1 = imprime int
+halt         →   li   $v0, 10 ; syscall                        # syscall 10 = encerra
+```
+
+**Registradores usados:** `$t0`–`$t2` para contas com inteiros, `$f0`/`$f2`/`$f4` (coprocessador de ponto flutuante) para floats, `$a0`/`$f12` para o argumento do syscall, `$v0` para o número do syscall e para o valor de retorno, `$sp` (topo da pilha), `$fp` (base do frame da função) e `$ra` (endereço de retorno).
+
+**Os tipos decidem a instrução.** O TAC não guarda tipos, mas o `GeradorTAC` anota o tipo de cada nome (`tipos`), copiado do semântico:
+
+| Tipo | Como fica na memória | `+` vira | `<` vira | `TRANSMIT_HOLO` |
+|---|---|---|---|---|
+| KYBER_CRYSTAL (int) | inteiro de 32 bits | `add` | `slt` | syscall 1 |
+| BALANCE (float) | float de precisão simples | `add.s` (em `$f0`...) | `c.lt.s` + `bc1t` | syscall 2 |
+| PROPHECY (string) | endereço do texto (`.asciiz`) | `jal _concat` | – | syscall 4 |
+| DESTINY (bool) | 1 ou 0 | – | – | imprime `True`/`False` |
+
+`int2float` vira `mtc1` (move o int para o coprocessador) + `cvt.s.w` (converte). Os literais float e string vão para a seção `.data` (`_float1: .float 2.5`, `_texto1: .asciiz "Yoda"`), porque o MIPS não tem como colocar um float direto num registrador.
+
+**Controle de fluxo:** os rótulos `.L1` viram `L1:`, `goto .L1` vira `j L1` e `ifFalse t goto .L1` vira `lw $t0, t ; beq $t0, $zero, L1` (falso é 0).
+
+**Funções: o registro de ativação (frame).** Os nomes de uma função não podem ficar na seção `.data`: na recursão, cada `fatorial(n)` precisa do próprio `n`. Por isso cada chamada monta um **frame na pilha**:
+
+```
+param v      →  empilha v:  addi $sp, $sp, -4 ; sw $t0, 0($sp)
+call f, n    →  jal fn_f    (pula para f e guarda o endereço de volta em $ra)
+                addi $sp, $sp, 4*n          (desempilha os argumentos)
+                t = $v0                     (o retorno chega em $v0)
+
+fn_f:  (prólogo)  salva $ra e o $fp antigo na pilha, $fp = $sp, reserva espaço para as locais
+       return v → $v0 = v ; j fn_f_fim
+fn_f_fim: (epílogo) $sp = $fp, restaura $fp e $ra, jr $ra (volta para quem chamou)
+
+       endereço         conteúdo
+       $fp + 8 + 4(n-i) parâmetro i (o último empilhado fica mais perto)
+       $fp + 4          $ra salvo
+       $fp + 0          $fp de quem chamou
+       $fp - 4, -8...   locais e temporários da função
+```
+
+Trecho de `fatorial` ([testes/semantico_valido_funcoes.txt](Jedilang/testes/semantico_valido_funcoes.txt)): o parâmetro `n` está em `8($fp)` e os temporários em `-4($fp)`, `-8($fp)`...
+
+```
+                                    # TAC: t9 = n - 1
+    lw   $t0, 8($fp)
+    li   $t1, 1
+    sub  $t2, $t0, $t1
+    sw   $t2, -8($fp)
+                                    # TAC: param t9
+    lw   $t0, -8($fp)
+    addi $sp, $sp, -4
+    sw   $t0, 0($sp)
+                                    # TAC: t10 = call fatorial, 1
+    jal  fn_fatorial                # a chamada interna monta OUTRO frame, com outro n
+    addi $sp, $sp, 4
+    sw   $v0, -12($fp)
+```
+
+**Strings:** `"Mestre " + nome` chama a sub-rotina `_concat`, que aloca memória nova com o syscall 9 (`sbrk`) e copia os dois textos. `==`/`!=` entre strings chamam `_str_iguais`, que compara byte a byte. As duas só entram no `.asm` quando o programa usa.
+
+**Como rodar no MARS:** abrir o `.asm` (File → Open), montar (Run → Assemble, F3) e executar (Run → Go, F5). A saída aparece no painel *Run I/O*. Pela linha de comando: `java -jar Mars4_5.jar nc Jedilang/testes/tac_expressoes.asm` (`nc` = sem o aviso de copyright).
+
 ---
 
 ## 5. Roteiro de apresentação (10 minutos)
@@ -378,8 +474,9 @@ A saída completa termina com a AST em JSON, que é longa. Para mostrar só o in
 | 5:30 – 8:00 | **TAC:** o teste do slide, `d = (a + b) * c`, explicado em pós-ordem (seção 4 deste arquivo). | `python Jedilang/Jedilang.py Jedilang/testes/tac_expressoes.txt \| Select-Object -First 17` |
 | | if/else e for com rótulos, `ifFalse` e `goto`. | `python Jedilang/Jedilang.py Jedilang/testes/tac_controle.txt \| Select-Object -First 30` |
 | | Funções: `param`/`call`/`return`, chamada aninhada e chamada solta. | `python Jedilang/Jedilang.py Jedilang/testes/tac_funcoes.txt \| Select-Object -First 32` |
+| | **Assembly MIPS:** o mesmo `d = (a + b) * c` virando load/add/mul/store; depois o frame de `fatorial` (seção 4, "Do TAC ao assembly MIPS"). | `python Jedilang/Jedilang.py Jedilang/testes/tac_expressoes.txt \| Select-Object -First 62` |
 | 8:00 – 9:00 | **Execução:** recursão e chamadas em expressões (`RetornoFuncao`), imprime 120.5. | `python Jedilang/Jedilang.py Jedilang/testes/semantico_valido_funcoes.txt \| Select-Object -First 41` |
-| 9:00 – 10:00 | **Fechamento:** limitações (seção 7) e próximo passo (back-end: alocação de registradores e geração de código de máquina). Abrir para perguntas. | – |
+| 9:00 – 10:00 | **Fechamento:** limitações (seção 7) e próximo passo (alocação de registradores e otimização do TAC). Abrir para perguntas. | – |
 
 Dicas:
 
@@ -402,13 +499,13 @@ Porque o modo pânico **descarta comandos**, e a AST fica incompleta. Em `sintat
 **4. Por que em `soma(x, soma(1, 2))` o `param x` sai antes da chamada interna?**
 Porque `gerar_chamada()` segue o esquema do slide da aula 12: avalia cada argumento **da esquerda para a direita e emite o `param` logo em seguida**. O 1º argumento, `x`, é uma variável que não gera código, então `param x` sai na hora. O código do 2º argumento é a chamada interna inteira (`param 1`, `param 2`, `t2 = call soma, 2`), seguida de `param t2`. Está correto porque `call f, n` consome os n params mais recentes, como uma pilha: a interna usa 1 e 2, e a externa fica com `x` e `t2`. A alternativa do livro do Dragão é avaliar todos os argumentos em temporários primeiro e emitir os params juntos, logo antes do `call`.
 
-**5. O que falta para virar código de máquina?**
-Falta o **back-end**:
+**5. Como o TAC vira código de máquina?**
+Pelo **back-end**, que o `GeradorMIPS` implementa na versão mais simples (seção 4, "Do TAC ao assembly MIPS"). As três tarefas de um back-end:
 - **Seleção de instruções:** cada instrução TAC vira uma ou mais instruções da máquina. `int2float` vira uma instrução de conversão, `print` vira uma chamada a uma rotina como `printf`, `halt` vira a saída do programa.
 - **Alocação de registradores:** decidir quais variáveis e temporários ficam em registradores. Como há poucos, os demais vão para a memória (*spill*). As técnicas usuais são coloração de grafo e *linear scan*.
 - **Organização da memória e convenção de chamada:** globais na área de dados, parâmetros e locais no registro de ativação na pilha. `param` vira push ou registrador de argumento, `call` salva o endereço de retorno e salta, `return` devolve o valor num registrador combinado.
 
-A **estratégia ingênua** é: para cada instrução, carregar os operandos da memória em registradores, operar e guardar o resultado de volta na memória. Ela é correta, mas lenta:
+O `GeradorMIPS` faz seleção de instruções e convenção de chamada, mas **não** faz alocação de registradores: usa a **estratégia ingênua**. Para cada instrução, carrega os operandos da memória em registradores, opera e guarda o resultado de volta na memória. Ela é correta, mas lenta (é exatamente o que sai em `tac_expressoes.asm`):
 
 ```
 t1 = a + b   →  LOAD R1, a ; LOAD R2, b ; ADD R1, R1, R2 ; STORE t1, R1
@@ -437,16 +534,16 @@ Só int → float, porque é um alargamento e não perde informação. A convers
 Com `sempre_retorna()`, uma análise conservadora: só garante retorno um `BECOME_ONE` direto, ou um if **com** else em que os dois lados garantem. Um if sem else pode não executar, e um for pode rodar zero vezes. Com retorno declarado, a falha é erro. Com retorno inferido, é aviso.
 
 **12. Como funciona a recursão?**
-No semântico, a função é inserida na tabela **antes** de analisar o corpo, então o nome já existe na chamada recursiva. No interpretador, `chamar_funcao` avalia os argumentos com os valores atuais, guarda os valores antigos dos parâmetros e os restaura no `finally`. O `BECOME_ONE` lança `RetornoFuncao`, que sai de dentro de if e for até `chamar_funcao`. No TAC, a recursão é só um `call fatorial, 1` dentro do próprio rótulo `fatorial:`.
+No semântico, a função é inserida na tabela **antes** de analisar o corpo, então o nome já existe na chamada recursiva. No interpretador, `chamar_funcao` avalia os argumentos com os valores atuais e roda o corpo com a pilha `[global, parâmetros]`; no `finally`, a pilha de quem chamou (com o `n` dele) volta. O `BECOME_ONE` lança `RetornoFuncao`, que sai de dentro de if e for até `chamar_funcao`. No TAC, a recursão é só um `call fatorial, 1` dentro do próprio rótulo `fatorial:`.
 
 **13. Por que um temporário novo para cada operação?**
 Porque é simples e correto: cada valor intermediário tem um nome único, atribuído uma vez só (parecido com SSA). Isso facilita otimizações. Reaproveitar espaço é trabalho da alocação de registradores, que percebe quando um temporário "morreu".
 
 **14. Por que o interpretador executa a AST, e não o TAC?**
-O interpretador já existia antes do TAC e percorre a AST decorada, como um *tree-walking interpreter*. O TAC é a representação intermediária para a próxima etapa, um back-end que gere código de máquina. Executar o TAC exigiria uma máquina virtual com pilha de params e rótulos, o que ficou fora do escopo.
+O interpretador já existia antes do TAC e percorre a AST decorada, como um *tree-walking interpreter*. O TAC é a representação intermediária, e quem o consome é o `GeradorMIPS`, que gera o assembly. É o assembly, e não o TAC, que roda numa máquina (no simulador MARS). As saídas do interpretador e do assembly foram comparadas em todos os testes e são iguais.
 
 **15. Como o shadowing é tratado em cada fase?**
-O semântico permite, com aviso. O TAC é uma lista plana, sem blocos, e por isso renomeia a variável interna (`declarar()` em `GeradorTAC`: `base` → `base_1`). O interpretador **não** trata isso: ele tem uma memória única (ver a limitação 4 da seção 7).
+O semântico permite, com aviso. O TAC é uma lista plana, sem blocos, e por isso renomeia a variável interna (`declarar()` em `GeradorTAC`: `base` → `base_1`). O interpretador cria a variável interna no escopo do topo da sua pilha (`declarar`), então a de fora não é tocada e volta a valer quando o bloco termina.
 
 ---
 
@@ -460,18 +557,14 @@ O semântico permite, com aviso. O TAC é uma lista plana, sem blocos, e por iss
    Ele também gera 2 avisos de shadowing: os parâmetros `aura` e `status` ocultam as globais.
 2. **`TOKEN_TIPO_DADO` não é usado** pelo parser, uma sobra de versão anterior. Efeito colateral: `string`, `int` e `float` viram palavras reservadas, e `FORCE_FLOW int = 2;` dá erro sintático.
 3. **A checagem de tipo em tempo de execução do interpretador nunca dispara.** Em `chamar_funcao`, ela compara o tipo do parâmetro com `"int"`, `"float"` e `"string"`, mas o tipo guardado é a palavra da linguagem (`"KYBER_CRYSTAL"`...). Na prática, quem verifica os argumentos é o semântico.
-4. **O interpretador não tem escopo de bloco**, porque usa uma memória única. Uma variável declarada num if, for ou função continua existindo depois. Num shadowing dentro de bloco, ele sobrescreve a variável de fora. Teste:
-   ```
-   FORCE_FLOW x = 1;
-   TRUST_THE_FORCE (LIGHT) { FORCE_FLOW x = 2; TRANSMIT_HOLO(x); }
-   TRANSMIT_HOLO(x);
-   ```
-   O TAC está certo (`x_1 = 2`, `print x_1`, `print x`, que imprimiria 2 e 1), mas o interpretador imprime 2 e **2**.
-5. **ALLIANCE e DIVIDED têm a mesma precedência**, com associatividade à esquerda: `LIGHT DIVIDED LIGHT ALLIANCE DARK` = `(LIGHT or LIGHT) and DARK` = `False`. Em C/Python, `and` prende mais, e o resultado seria `True`.
-6. **Palavras reservadas sem regra na gramática:** `LIGHTSABER_DUEL` (while), `COMM_RECEIVE` (input) e `HOLOCRON` (class) são reconhecidas pelo léxico, mas o parser responde "Comando não reconhecido".
-7. **Falta sintaxe básica:** não existe menos unário (`-1` é erro; use `0 - 1`), nem `>` ou `<` como símbolos. Float precisa de dígitos dos dois lados do ponto (`2.5`, não `.5`) e strings não têm sequências de escape.
-8. **Divisão por zero só é detectada com literal** (`x / 0`). Com variável, o Python lança `ZeroDivisionError` na execução. O `except` do main captura e imprime "construção ainda não suportada na execução (ZeroDivisionError...)", uma mensagem enganosa que sobrou da época em que o interpretador era incompleto.
-9. **Passada única:** uma função precisa ser declarada antes de ser chamada, e não há recursão mútua.
-10. **`BECOME_ONE` exige expressão.** Não existe `BECOME_ONE;` para sair de uma função THE_VOID.
-11. **`TRANSMIT_HOLO` de DESTINY imprime `True`/`False`**, a representação do Python, e não `LIGHT`/`DARK`.
-12. **O TAC não é executado nem otimizado:** nenhum temporário é reaproveitado e não há alocação de registradores nem geração de código de máquina. A correção do TAC é conferida por inspeção, comparando com o que se espera nos testes.
+4. **ALLIANCE e DIVIDED têm a mesma precedência**, com associatividade à esquerda: `LIGHT DIVIDED LIGHT ALLIANCE DARK` = `(LIGHT or LIGHT) and DARK` = `False`. Em C/Python, `and` prende mais, e o resultado seria `True`.
+5. **Palavras reservadas sem regra na gramática:** `LIGHTSABER_DUEL` (while), `COMM_RECEIVE` (input) e `HOLOCRON` (class) são reconhecidas pelo léxico, mas o parser responde "Comando não reconhecido".
+6. **Falta sintaxe básica:** não existe menos unário (`-1` é erro; use `0 - 1`), nem `>` ou `<` como símbolos. Float precisa de dígitos dos dois lados do ponto (`2.5`, não `.5`) e strings não têm sequências de escape.
+7. **Divisão por zero só é detectada com literal** (`x / 0`). Com variável, o Python lança `ZeroDivisionError` na execução. O `except` do main captura e imprime "construção ainda não suportada na execução (ZeroDivisionError...)", uma mensagem enganosa que sobrou da época em que o interpretador era incompleto.
+8. **Passada única:** uma função precisa ser declarada antes de ser chamada, e não há recursão mútua.
+9. **`BECOME_ONE` exige expressão.** Não existe `BECOME_ONE;` para sair de uma função THE_VOID.
+10. **`TRANSMIT_HOLO` de DESTINY imprime `True`/`False`**, a representação do Python, e não `LIGHT`/`DARK`.
+11. **O TAC não é otimizado e o assembly não tem alocação de registradores:** nenhum temporário é reaproveitado, e todo valor vai e volta da memória a cada instrução (código correto, mas longo).
+12. **O assembly usa float de precisão simples** (32 bits), enquanto o interpretador usa o float do Python (64 bits). Números com muitas casas decimais podem ser impressos diferentes nos dois.
+13. **O assembly não verifica erros em tempo de execução:** divisão de float por zero dá `Infinity`/`NaN`, e uma recursão infinita estoura a pilha sem mensagem.
+14. **A convenção de chamada é própria e simplificada:** todos os argumentos vão pela pilha (a convenção oficial do MIPS usa `$a0`–`$a3`) e o retorno, até de float, vem em `$v0` (a oficial usa `$f0` para float). Funciona porque todo o código é gerado pelo mesmo compilador.

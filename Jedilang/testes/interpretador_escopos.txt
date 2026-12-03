@@ -1,0 +1,21 @@
+/* Escopos no interpretador: blocos de if/for e funcoes criam escopo proprio.
+   Esperado: 0 erros, 2 avisos de shadowing; imprime 2, 1, 21, 300, 21 */
+FORCE_FLOW x = 1;
+TRUST_THE_FORCE (LIGHT) {
+    FORCE_FLOW x = 2;
+    TRANSMIT_HOLO(x);
+}
+TRANSMIT_HOLO(x);
+TRAINING_ROUTINE (FORCE_FLOW i = 0; i WEAKER_THAN 2; i = i + 1) {
+    x = x + 10;
+}
+TRANSMIT_HOLO(x);
+COUNCIL_ORDER KYBER_CRYSTAL f(KYBER_CRYSTAL x) {
+    TRUST_THE_FORCE (x STRONGER_THAN 0) {
+        FORCE_FLOW y = x * 100;
+        BECOME_ONE y;
+    }
+    BECOME_ONE 0;
+}
+TRANSMIT_HOLO(f(3));
+TRANSMIT_HOLO(x);
