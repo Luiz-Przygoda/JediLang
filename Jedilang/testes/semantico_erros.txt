@@ -51,3 +51,8 @@ COUNCIL_ORDER contagem(KYBER_CRYSTAL n) {
     contagem(n - 1);                      // AVISO: retorno ainda nao inferido
     BECOME_ONE n;
 }
+
+COUNCIL_ORDER dobro(KYBER_CRYSTAL a) {    // ERRO: funcao duplicada no escopo global
+    BECOME_ONE a;
+}
+FORCE_FLOW anunciar = 1;                  // ERRO: nome ja usado por uma funcao
