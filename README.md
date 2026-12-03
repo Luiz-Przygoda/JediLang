@@ -4,13 +4,14 @@ Linguagem de programação temática de Star Wars, com compilador escrito em Pyt
 
 📚 **Material de estudo:** [ESTUDO.md](ESTUDO.md) explica cada fase em detalhe, o TAC de `d = (a + b) * c` passo a passo, o roteiro da apresentação e as perguntas prováveis.
 
-O compilador ([Jedilang/Jedilang.py](Jedilang/Jedilang.py)) passa por cinco fases:
+O compilador ([Jedilang/Jedilang.py](Jedilang/Jedilang.py)) passa por seis fases:
 
 1. **Análise léxica**: gera tokens com linha e coluna.
 2. **Análise sintática**: parser LL(1) que monta a AST e se recupera de erros em modo pânico.
 3. **Análise semântica**: tabela de símbolos com escopos aninhados (pilha de tabelas hash) e verificações de declarações, tipos, coerções e funções, usando o padrão Visitor.
 4. **Geração de código intermediário (TAC)**: percorre a AST em pós-ordem e emite instruções de três endereços (`x = y op z`) com temporários `t1, t2, ...`, rótulos e saltos para `if`/`for`, e `param`/`call`/`return` para funções. Só roda quando não há erros.
-5. **Interpretador**: executa a AST, só quando não há erros.
+5. **Geração de código final (assembly MIPS)**: traduz cada instrução TAC para MIPS (load, operação, store), com variáveis globais na seção `.data` e um frame na pilha para cada chamada de função. O assembly é impresso e salvo num `.asm` ao lado do arquivo-fonte.
+6. **Interpretador**: executa a AST, só quando não há erros.
 
 ## Como executar
 
@@ -20,6 +21,8 @@ python Jedilang/Jedilang.py testes/semantico_erros.txt     # ou qualquer outro a
 ```
 
 O caminho é procurado a partir da pasta atual e, se não for encontrado, a partir da pasta do `Jedilang.py`.
+
+Para programas sem erros, o assembly MIPS é salvo ao lado do arquivo (`testes/tac_expressoes.txt` gera `testes/tac_expressoes.asm`). Ele roda no simulador [MARS](https://courses.missouristate.edu/kenvollmar/mars/): abra o `.asm`, monte com F3 e execute com F5, ou use `java -jar Mars4_5.jar nc arquivo.asm`.
 
 ## Exemplo
 

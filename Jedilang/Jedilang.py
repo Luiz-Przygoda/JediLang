@@ -102,13 +102,17 @@ Exemplo de programa:
       |           (só roda se não houver nenhum erro)
       v
   TAC: lista de InstrucaoTAC, impressa como  "t1 = a + b",  "ifFalse t1 goto .L1"...
+      |  fase 4.1 - CÓDIGO FINAL: GeradorMIPS.gerar()                     [seção 4.1]
+      |           (só roda se não houver nenhum erro)
+      v
+  ASSEMBLY MIPS: impresso e salvo em <arquivo>.asm, roda no simulador MARS
 
   AST DECORADA
       |  fase 5 - EXECUÇÃO: InterpretadorJedilang.executar()               [seção 5]
       |           (só roda se não houver nenhum erro)
       v
-  📡 [HOLOGRAMA]: ...      (o interpretador percorre a AST; o TAC não é executado,
-                            ele é o que um back-end usaria para gerar código de máquina)
+  📡 [HOLOGRAMA]: ...      (o interpretador percorre a AST; quem consome o TAC é o
+                            GeradorMIPS, e o assembly dele imprime a mesma coisa no MARS)
 
   Todas as fases registram erros e avisos num único RelatorioDiagnosticos [seção 0],
   com linha e coluna, para mostrar todos os problemas de uma vez. A seção 6 é o
@@ -122,7 +126,7 @@ Exemplo de programa:
 
   O caminho é procurado a partir da pasta atual e, se não existir, a partir da
   pasta deste arquivo. A saída vem nesta ordem: contagem de tokens, diagnósticos,
-  TAC, execução, AST (JSON) e tabela de símbolos. O processo termina com código
+  TAC, assembly MIPS, execução, AST (JSON) e tabela de símbolos. O processo termina com código
   0 se não houve erros e 1 se houve (avisos não contam).
 
 -------------------------------------------------------------------------------
@@ -133,6 +137,7 @@ Exemplo de programa:
   2. Sintático ........... ParserJedilang (um método parse_* por regra da gramática)
   3. Semântico ........... Simbolo, Escopo, TabelaSimbolos, VisitanteAST, AnalisadorSemantico
   4. Código intermediário  InstrucaoTAC, formatar_tac(), GeradorTAC
+  4.1 Código final (MIPS)  GeradorMIPS
   5. Interpretador ....... RetornoFuncao, InterpretadorJedilang
   6. Execução principal .. lê o arquivo e encadeia as fases
 """
@@ -2214,6 +2219,15 @@ class GeradorTAC(VisitanteAST):
         if tabela:
             for escopo in tabela.historico:
                 self.nomes_usados.update(escopo.simbolos)
+        # Informações para o back-end (GeradorMIPS). O texto do TAC não muda por causa delas.
+        #   tipos:   (função, nome no TAC) -> tipo interno ("int", "float", "string", "bool");
+        #            função = None para o código global. É o que diz ao MIPS se 't1 = a + b'
+        #            é soma de inteiros (add), de floats (add.s) ou concatenação de strings.
+        #   funcoes: nome -> {"parametros": [nomes no TAC, em ordem], "retorno": tipo}
+        self.tabela = tabela
+        self.tipos = {}
+        self.funcoes = {}
+        self.funcao_atual = None  # None = código global; senão, o nome da função sendo gerada
 
     def gerar(self, ast):
         """Ponto de entrada: gera o TAC do programa inteiro.
@@ -2259,6 +2273,15 @@ class GeradorTAC(VisitanteAST):
             nome = f"t{self.contador_temp}"
             if nome not in self.nomes_usados:  # pula 't1' se o usuário já tiver uma variável 't1'
                 return nome
+
+    def anotar_tipo(self, nome, tipo):
+        """Guarda o tipo de um nome do TAC (variável, parâmetro ou temporário) para o back-end.
+
+        Parâmetros:
+            nome (str): o nome no TAC (ex.: "t3", "base_1").
+            tipo (str | None): tipo interno; None vira "int" (não acontece após o semântico).
+        """
+        self.tipos[(self.funcao_atual, nome)] = tipo or "int"
 
     def novo_rotulo(self):
         """Retorna (str) um rótulo de salto novo: ".L1", ".L2", ..."""
@@ -2335,6 +2358,7 @@ class GeradorTAC(VisitanteAST):
         if re.fullmatch(r"\d+", operando):
             return str(float(operando))  # literal inteiro vira literal float: 2 -> 2.0
         temp = self.novo_temp()
+        self.anotar_tipo(temp, "float")
         self.emitir("int2float", temp, operando)
         return temp
 
@@ -2397,11 +2421,20 @@ class GeradorTAC(VisitanteAST):
             nodo (dict): DeclaracaoFuncao.
         """
         self.emitir("label", nodo["Nome"])
+        self.funcao_atual = nodo["Nome"]
         self.entrar_escopo()
+        nomes_parametros = []
         for parametro in nodo["Parametros"]:
-            self.declarar(parametro["Nome"])
+            nome_tac = self.declarar(parametro["Nome"])
+            self.anotar_tipo(nome_tac, TIPOS_DA_LINGUAGEM.get(parametro["Tipo"]))
+            nomes_parametros.append(nome_tac)
+        # Tipo de retorno: o da tabela de símbolos (inclui o inferido pelo primeiro BECOME_ONE)
+        simbolo = self.tabela.historico[0].simbolos.get(nodo["Nome"]) if self.tabela else None
+        retorno = (simbolo.tipo_retorno if simbolo else None) or TIPOS_DA_LINGUAGEM.get(nodo.get("TipoRetorno"), "void")
+        self.funcoes[nodo["Nome"]] = {"parametros": nomes_parametros, "retorno": retorno}
         self.gerar_bloco(nodo["Bloco"])
         self.sair_escopo()
+        self.funcao_atual = None
         # Se o corpo termina num if, a última instrução é um rótulo: o caminho que pula o if
         # precisa de um 'return' para não seguir para a função de baixo
         if not self.instrucoes or self.instrucoes[-1].op != "return":
@@ -2458,6 +2491,8 @@ class GeradorTAC(VisitanteAST):
             valor = self.converter(nodo, f"Argumento {i}", valor)
             self.emitir("param", arg1=valor)
         destino = self.novo_temp() if usa_valor else None
+        if destino:
+            self.anotar_tipo(destino, nodo.get("TipoInferido"))
         self.emitir("call", destino, nodo["Nome"], len(nodo["Argumentos"]))
         return destino
 
@@ -2489,7 +2524,11 @@ class GeradorTAC(VisitanteAST):
         """
         valor = self.visitar(nodo["Valor"])  # antes de declarar: 'FORCE_FLOW x = x;' usa o x de fora
         valor = self.converter(nodo, "Valor", valor)
-        self.emitir("=", self.declarar(nodo["Variavel"]), valor)
+        nome_tac = self.declarar(nodo["Variavel"])
+        # O tipo da variável é o do valor inicial (ou float, se o semântico anotou coerção)
+        tipo = "float" if "Valor" in nodo.get("Coercoes", {}) else nodo["Valor"].get("TipoInferido")
+        self.anotar_tipo(nome_tac, tipo)
+        self.emitir("=", nome_tac, valor)
 
     def visitar_Atribuicao(self, nodo):
         """x = <expr>;
@@ -2640,6 +2679,7 @@ class GeradorTAC(VisitanteAST):
         esquerda = self.converter(nodo, "Esquerda", esquerda)
         direita = self.converter(nodo, "Direita", direita)
         temp = self.novo_temp()
+        self.anotar_tipo(temp, nodo.get("TipoInferido"))
         operador = OPERADORES_SIMBOLO.get(nodo["Operador"], nodo["Operador"])
         self.emitir(operador, temp, esquerda, direita)
         return temp
@@ -2649,6 +2689,463 @@ class GeradorTAC(VisitanteAST):
     visitar_OperacaoMatematica = gerar_binaria
     visitar_OperacaoRelacional = gerar_binaria
     visitar_OperacaoLogica = gerar_binaria
+
+
+# =============================================================================
+# --- 4.1 GERADOR DE CÓDIGO FINAL (ASSEMBLY MIPS) ---
+# =============================================================================
+#
+# Papel: traduzir o TAC para ASSEMBLY MIPS, a linguagem de uma máquina real (o processador
+# MIPS de 32 bits). O arquivo .asm gerado roda no simulador MARS.
+#
+#     TAC                    MIPS
+#     t1 = a + b      ->     lw   $t0, var_a        # carrega a da memória
+#                            lw   $t1, var_b        # carrega b
+#                            add  $t2, $t0, $t1     # soma nos registradores
+#                            sw   $t2, var_t1       # guarda o resultado em t1
+#
+# Entrada : a lista de instruções TAC + os tipos anotados pelo GeradorTAC (tipos, funcoes).
+# Saída   : o texto do programa .asm (seções .data e .text).
+#
+# Decisões de projeto:
+#   - GERAÇÃO SIMPLES, UMA INSTRUÇÃO TAC POR VEZ (o "gerador de código simples" do livro do
+#     Dragão): todo nome do TAC (variável ou temporário) mora na MEMÓRIA. Cada instrução
+#     carrega os operandos em registradores, faz a operação e guarda o resultado de volta.
+#     Não há alocação de registradores entre instruções, então o código é longo, mas é
+#     fácil de conferir linha a linha contra o TAC.
+#   - ONDE CADA NOME MORA:
+#       * nomes do código global -> rótulos na seção .data (var_x: .word 0);
+#       * parâmetros, variáveis e temporários de uma função -> no REGISTRO DE ATIVAÇÃO
+#         (frame) da função, na pilha, endereçados por $fp. Cada chamada ganha o seu frame,
+#         por isso a recursão funciona (cada fatorial(n) tem o próprio n).
+#   - TIPOS: o TAC não guarda tipos, mas o MIPS precisa deles: int e bool usam os
+#     registradores inteiros ($t0...) e instruções como add/slt; float usa o coprocessador
+#     de ponto flutuante ($f0...) e instruções .s (add.s, c.lt.s); string é o ENDEREÇO do
+#     texto na memória. Os tipos vêm do GeradorTAC (que os tirou do semântico).
+#     Cada valor ocupa 4 bytes (int de 32 bits, float de precisão simples, endereço ou 0/1).
+#   - CHAMADA DE FUNÇÃO (convenção própria, simples de seguir):
+#       'param v'   -> empilha v ($sp desce 4 bytes);
+#       'call f, n' -> jal fn_f; ao voltar, desempilha os n argumentos; o retorno vem em $v0;
+#       na entrada da função (prólogo) ela salva $ra e $fp, aponta $fp para o frame e reserva
+#       espaço para as locais; 'return' coloca o valor em $v0 e salta para o epílogo, que
+#       restaura $fp/$ra e volta com jr $ra.
+#     Layout do frame (endereços crescem para cima):
+#         $fp + 8 + 4*(n-i)   parâmetro i (de 1 a n): o último empilhado fica mais perto
+#         $fp + 4             $ra salvo (endereço de retorno)
+#         $fp + 0             $fp antigo (frame de quem chamou)
+#         $fp - 4, -8, ...    variáveis locais e temporários da função
+#   - NOMES: variáveis viram var_<nome>, funções fn_<nome> e rótulos .L1 viram L1, para
+#     nunca colidir com nomes de registradores ou instruções do MIPS.
+#   - TRANSMIT_HOLO: usa as chamadas de sistema (syscall) do MARS: 1 imprime int, 2 float,
+#     4 string, 11 um caractere (o '\n'). bool é impresso como True/False, igual ao interpretador.
+#   - STRINGS: '+' e '=='/'!=' entre strings chamam duas sub-rotinas pequenas, geradas no
+#     final do arquivo só quando usadas: _concat (aloca memória com sbrk e copia os textos)
+#     e _str_iguais (compara byte a byte).
+#   - Limitações: float é de precisão simples (o interpretador usa double, então números
+#     com muitas casas podem ser impressos diferentes); não há verificação de divisão por zero
+#     nem de estouro de pilha em tempo de execução.
+
+# Operador relacional do TAC -> pseudo-instrução MIPS que grava 1/0 num registrador inteiro
+COMPARACOES_INT = {"<": "slt", ">": "sgt", "==": "seq", "!=": "sne"}
+# Operador aritmético do TAC -> instrução MIPS (int e float)
+ARITMETICA_INT = {"+": "add", "-": "sub", "*": "mul"}
+ARITMETICA_FLOAT = {"+": "add.s", "-": "sub.s", "*": "mul.s", "/": "div.s"}
+
+
+class GeradorMIPS:
+    """Fase 4.1: traduz o TAC (com os tipos anotados pelo GeradorTAC) para assembly MIPS.
+
+    Atributos:
+        tac (list[InstrucaoTAC]): o código intermediário.
+        tipos (dict): (função, nome) -> tipo, vindo do GeradorTAC.
+        funcoes (dict): nome -> {"parametros": [...], "retorno": tipo}, vindo do GeradorTAC.
+        dados (list[str]): linhas da seção .data.
+        texto (list[str]): linhas da seção .text.
+        funcao_atual (str | None): função sendo traduzida (None = código global).
+        deslocamentos (dict[str, int]): nome -> deslocamento em relação a $fp, na função atual.
+        constantes_float / constantes_string (dict): literal -> rótulo na seção .data.
+        usa_concat / usa_comparacao_string (bool): quais sub-rotinas de string incluir.
+
+    Uso:
+        mips = GeradorMIPS(gerador_tac)
+        texto = mips.gerar()
+    """
+
+    def __init__(self, gerador_tac):
+        """Parâmetros:
+            gerador_tac (GeradorTAC): o gerador que já rodou (fornece instrucoes, tipos e funcoes).
+        """
+        self.tac = gerador_tac.instrucoes
+        self.tipos = gerador_tac.tipos
+        self.funcoes = gerador_tac.funcoes
+        self.dados = []
+        self.texto = []
+        self.funcao_atual = None
+        self.deslocamentos = {}
+        self.constantes_float = {}
+        self.constantes_string = {}
+        self.contador_rotulo = 0
+        self.usa_concat = False
+        self.usa_comparacao_string = False
+
+    # --- Saída ---
+
+    def gerar(self):
+        """Traduz o TAC inteiro e devolve (str) o programa .asm completo."""
+        # Variáveis e temporários do código global: um .word (4 bytes) cada, na seção .data
+        for (funcao, nome), tipo in self.tipos.items():
+            if funcao is None:
+                self.dados.append(f"{'var_' + nome + ':':<16} .word 0       # {nome} ({tipo})")
+
+        self.texto.append(".globl main")
+        self.texto.append("main:")
+        for instrucao in self.tac:
+            self.comentario(instrucao)
+            self.traduzir(instrucao)
+        if self.funcao_atual:
+            self.epilogo()
+        self.sub_rotinas()
+
+        linhas = ["# Gerado pelo compilador JediLang a partir do TAC. Rode no simulador MARS.", "", ".data"]
+        linhas += ["    " + d for d in self.dados]
+        linhas += ['    _texto_true:  .asciiz "True"', '    _texto_false: .asciiz "False"', "", ".text"]
+        linhas += self.texto
+        return "\n".join(linhas) + "\n"
+
+    def emitir(self, instrucao):
+        """Acrescenta uma instrução MIPS (recuada) à seção .text."""
+        self.texto.append("    " + instrucao)
+
+    def rotulo(self, nome):
+        """Acrescenta um rótulo (na margem) à seção .text."""
+        self.texto.append(f"{nome}:")
+
+    def comentario(self, instrucao):
+        """Escreve a instrução TAC como comentário, para ver o que cada trecho MIPS faz."""
+        if instrucao.op != "label":
+            self.texto.append(f"                                    # TAC: {formatar_tac(instrucao).strip()}")
+
+    def novo_rotulo_interno(self):
+        """Rótulo para saltos que o próprio MIPS precisa (ex.: comparar floats): _m1, _m2..."""
+        self.contador_rotulo += 1
+        return f"_m{self.contador_rotulo}"
+
+    # --- Operandos: literais, tipos e endereços ---
+
+    def tipo_de(self, operando):
+        """Retorna (str) o tipo de um operando do TAC: pelo formato, se for literal; senão, pela anotação."""
+        texto = str(operando)
+        if texto.startswith('"'):
+            return "string"
+        if texto in ("LIGHT", "DARK"):
+            return "bool"
+        if re.fullmatch(r"-?\d+", texto):
+            return "int"
+        if re.fullmatch(r"-?\d+\.\d*", texto):
+            return "float"
+        return self.tipos.get((self.funcao_atual, texto)) or self.tipos.get((None, texto), "int")
+
+    def endereco(self, nome):
+        """Retorna (str) onde a variável/temporário mora: 'off($fp)' na função, 'var_x' no global."""
+        if self.funcao_atual and nome in self.deslocamentos:
+            return f"{self.deslocamentos[nome]}($fp)"
+        return f"var_{nome}"
+
+    def rotulo_float(self, literal):
+        """Rótulo (str) de uma constante float na seção .data (o MIPS não tem 'li' para float)."""
+        if literal not in self.constantes_float:
+            rotulo = f"_float{len(self.constantes_float) + 1}"
+            self.constantes_float[literal] = rotulo
+            self.dados.append(f"{rotulo}: .float {literal}")
+        return self.constantes_float[literal]
+
+    def rotulo_string(self, literal):
+        """Rótulo (str) de um texto literal na seção .data (.asciiz = texto terminado em byte 0)."""
+        if literal not in self.constantes_string:
+            rotulo = f"_texto{len(self.constantes_string) + 1}"
+            self.constantes_string[literal] = rotulo
+            self.dados.append(f"{rotulo}: .asciiz {literal}")
+        return self.constantes_string[literal]
+
+    def carregar(self, operando, registrador):
+        """Coloca o valor de 4 bytes do operando num registrador INTEIRO ($t0, $a0, $v0...).
+
+        Serve para int, bool, string (endereço) e também para COPIAR um float (os 4 bytes
+        viajam iguais; só as contas de float precisam do coprocessador).
+        """
+        texto = str(operando)
+        tipo = self.tipo_de(texto)
+        if texto in ("LIGHT", "DARK"):
+            self.emitir(f"li   {registrador}, {1 if texto == 'LIGHT' else 0}")
+        elif tipo == "int" and re.fullmatch(r"-?\d+", texto):
+            self.emitir(f"li   {registrador}, {texto}")
+        elif tipo == "float" and re.fullmatch(r"-?\d+\.\d*", texto):
+            self.emitir(f"lw   {registrador}, {self.rotulo_float(texto)}")
+        elif texto.startswith('"'):
+            self.emitir(f"la   {registrador}, {self.rotulo_string(texto)}")
+        else:
+            self.emitir(f"lw   {registrador}, {self.endereco(texto)}")
+
+    def carregar_float(self, operando, registrador):
+        """Coloca um valor float num registrador do coprocessador ($f0, $f2...)."""
+        texto = str(operando)
+        if re.fullmatch(r"-?\d+\.\d*", texto):
+            self.emitir(f"l.s  {registrador}, {self.rotulo_float(texto)}")
+        else:
+            self.emitir(f"l.s  {registrador}, {self.endereco(texto)}")
+
+    def guardar(self, registrador, nome):
+        """Grava um registrador inteiro na variável/temporário do TAC."""
+        self.emitir(f"sw   {registrador}, {self.endereco(nome)}")
+
+    # --- Funções: prólogo e epílogo ---
+
+    def prologo(self, nome):
+        """Início de uma função: monta o frame (salva $ra e $fp e reserva as locais).
+
+        Também calcula o deslocamento (em relação a $fp) de cada parâmetro e local.
+        """
+        self.funcao_atual = nome
+        parametros = self.funcoes.get(nome, {}).get("parametros", [])
+        n = len(parametros)
+        self.deslocamentos = {p: 8 + 4 * (n - i) for i, p in enumerate(parametros, start=1)}
+        locais = [nm for (funcao, nm) in self.tipos if funcao == nome and nm not in self.deslocamentos]
+        for i, local in enumerate(locais, start=1):
+            self.deslocamentos[local] = -4 * i
+
+        self.texto.append("")
+        self.rotulo(f"fn_{nome}")
+        self.emitir("addi $sp, $sp, -8                # prólogo: espaço para $ra e $fp")
+        self.emitir("sw   $ra, 4($sp)                 # salva o endereço de retorno")
+        self.emitir("sw   $fp, 0($sp)                 # salva o frame de quem chamou")
+        self.emitir("move $fp, $sp                    # $fp aponta para o frame desta chamada")
+        if locais:
+            self.emitir(f"addi $sp, $sp, -{4 * len(locais):<4}            # espaço para {len(locais)} local(is): {', '.join(locais)}")
+
+    def epilogo(self):
+        """Fim de uma função: desfaz o frame e volta para quem chamou."""
+        self.rotulo(f"fn_{self.funcao_atual}_fim")
+        self.emitir("move $sp, $fp                    # epílogo: descarta as locais")
+        self.emitir("lw   $fp, 0($sp)                 # restaura o frame de quem chamou")
+        self.emitir("lw   $ra, 4($sp)                 # restaura o endereço de retorno")
+        self.emitir("addi $sp, $sp, 8")
+        self.emitir("jr   $ra                         # volta para quem chamou")
+
+    # --- Tradução de cada instrução TAC ---
+
+    def traduzir(self, instrucao):
+        """Gera o MIPS de UMA instrução TAC (op, dest, arg1, arg2)."""
+        op, dest, arg1, arg2 = instrucao
+
+        if op == "label":
+            if str(dest).startswith(".L"):
+                self.rotulo(dest[1:])  # .L1 -> L1
+            else:  # rótulo de função: fecha a anterior e abre o frame da nova
+                if self.funcao_atual:
+                    self.epilogo()
+                self.prologo(dest)
+
+        elif op == "=":  # cópia: serve para qualquer tipo (são só 4 bytes)
+            self.carregar(arg1, "$t0")
+            self.guardar("$t0", dest)
+
+        elif op == "int2float":
+            self.carregar(arg1, "$t0")
+            self.emitir("mtc1 $t0, $f0                    # move os bits do int para o coprocessador")
+            self.emitir("cvt.s.w $f0, $f0                 # converte int (word) -> float (single)")
+            self.emitir(f"s.s  $f0, {self.endereco(dest)}")
+
+        elif op in ("+", "-", "*", "/"):
+            self.traduzir_aritmetica(op, dest, arg1, arg2)
+
+        elif op in ("<", ">", "==", "!="):
+            self.traduzir_comparacao(op, dest, arg1, arg2)
+
+        elif op in ("and", "or"):  # bool é 0/1, então o and/or bit a bit dá o resultado lógico
+            self.carregar(arg1, "$t0")
+            self.carregar(arg2, "$t1")
+            self.emitir(f"{op:<4} $t2, $t0, $t1")
+            self.guardar("$t2", dest)
+
+        elif op == "param":  # empilha o argumento
+            self.carregar(arg1, "$t0")
+            self.emitir("addi $sp, $sp, -4")
+            self.emitir("sw   $t0, 0($sp)")
+
+        elif op == "call":
+            self.emitir(f"jal  fn_{arg1}")
+            if arg2:
+                self.emitir(f"addi $sp, $sp, {4 * arg2:<4}             # desempilha os {arg2} argumento(s)")
+            if dest:
+                self.guardar("$v0", dest)  # o valor de retorno chega em $v0
+
+        elif op == "return":
+            if arg1 is not None:
+                self.carregar(arg1, "$v0")
+            self.emitir(f"j    fn_{self.funcao_atual}_fim")
+
+        elif op == "goto":
+            self.emitir(f"j    {dest[1:]}")
+
+        elif op == "ifFalse":  # bool falso = 0
+            self.carregar(arg1, "$t0")
+            self.emitir(f"beq  $t0, $zero, {dest[1:]}")
+
+        elif op == "print":
+            self.traduzir_print(arg1)
+
+        elif op == "halt":
+            self.emitir("li   $v0, 10                     # syscall 10: encerra o programa")
+            self.emitir("syscall")
+
+    def traduzir_aritmetica(self, op, dest, arg1, arg2):
+        """+ - * / : int (add/sub/mul), float (add.s...) ou concatenação de strings (+)."""
+        tipo = self.tipo_de(dest)
+        if tipo == "string":
+            self.usa_concat = True
+            self.carregar(arg1, "$a0")
+            self.carregar(arg2, "$a1")
+            self.emitir("jal  _concat                     # $v0 = endereço do texto novo")
+            self.guardar("$v0", dest)
+        elif tipo == "float":
+            self.carregar_float(arg1, "$f0")
+            self.carregar_float(arg2, "$f2")
+            self.emitir(f"{ARITMETICA_FLOAT[op]:<6} $f4, $f0, $f2")
+            self.emitir(f"s.s  $f4, {self.endereco(dest)}")
+        else:
+            self.carregar(arg1, "$t0")
+            self.carregar(arg2, "$t1")
+            self.emitir(f"{ARITMETICA_INT[op]:<4} $t2, $t0, $t1")
+            self.guardar("$t2", dest)
+
+    def traduzir_comparacao(self, op, dest, arg1, arg2):
+        """< > == != : o resultado (bool) é 1 ou 0 num registrador inteiro."""
+        tipos = (self.tipo_de(arg1), self.tipo_de(arg2))
+        if "string" in tipos:  # só == e != chegam aqui (o semântico garante)
+            self.usa_comparacao_string = True
+            self.carregar(arg1, "$a0")
+            self.carregar(arg2, "$a1")
+            self.emitir("jal  _str_iguais                 # $v0 = 1 se os textos são iguais")
+            if op == "!=":
+                self.emitir("xori $v0, $v0, 1                 # inverte: 1 se diferentes")
+            self.guardar("$v0", dest)
+        elif "float" in tipos:
+            # O coprocessador só tem 'menor que' e 'igual': '>' vira '<' com os lados trocados.
+            # A comparação liga uma flag; bc1t/bc1f saltam conforme a flag.
+            self.carregar_float(arg1, "$f0")
+            self.carregar_float(arg2, "$f2")
+            if op == "<":
+                self.emitir("c.lt.s $f0, $f2")
+            elif op == ">":
+                self.emitir("c.lt.s $f2, $f0")
+            else:
+                self.emitir("c.eq.s $f0, $f2")
+            fim = self.novo_rotulo_interno()
+            self.emitir("li   $t2, 1")
+            self.emitir(f"{'bc1f' if op == '!=' else 'bc1t'} {fim}                    # flag diz que é verdade: fica 1")
+            self.emitir("li   $t2, 0")
+            self.rotulo(fim)
+            self.guardar("$t2", dest)
+        else:
+            self.carregar(arg1, "$t0")
+            self.carregar(arg2, "$t1")
+            self.emitir(f"{COMPARACOES_INT[op]:<4} $t2, $t0, $t1")
+            self.guardar("$t2", dest)
+
+    def traduzir_print(self, operando):
+        """TRANSMIT_HOLO: imprime o valor conforme o tipo e depois uma quebra de linha."""
+        tipo = self.tipo_de(operando)
+        if tipo == "float":
+            self.carregar_float(operando, "$f12")
+            self.emitir("li   $v0, 2                      # syscall 2: imprime float ($f12)")
+        elif tipo == "string":
+            self.carregar(operando, "$a0")
+            self.emitir("li   $v0, 4                      # syscall 4: imprime string ($a0)")
+        elif tipo == "bool":
+            self.carregar(operando, "$t0")
+            self.emitir("la   $a0, _texto_false")
+            self.emitir("la   $t1, _texto_true")
+            self.emitir("movn $a0, $t1, $t0                # se $t0 != 0, troca para \"True\"")
+            self.emitir("li   $v0, 4                      # syscall 4: imprime string ($a0)")
+        else:
+            self.carregar(operando, "$a0")
+            self.emitir("li   $v0, 1                      # syscall 1: imprime int ($a0)")
+        self.emitir("syscall")
+        self.emitir("li   $a0, 10                     # '\\n'")
+        self.emitir("li   $v0, 11                     # syscall 11: imprime um caractere")
+        self.emitir("syscall")
+
+    def sub_rotinas(self):
+        """Acrescenta ao final as sub-rotinas de string que o programa usou."""
+        if self.usa_concat:
+            self.texto += [
+                "",
+                "# _concat: $a0 = texto 1, $a1 = texto 2  ->  $v0 = endereço de um texto novo (texto 1 + texto 2)",
+                "_concat:",
+                "    move $t4, $a0                    # conta o tamanho do texto 1 em $t5",
+                "    li   $t5, 0",
+                "_concat_tam1:",
+                "    lb   $t6, 0($t4)",
+                "    beqz $t6, _concat_tam2_ini",
+                "    addi $t5, $t5, 1",
+                "    addi $t4, $t4, 1",
+                "    j    _concat_tam1",
+                "_concat_tam2_ini:",
+                "    move $t4, $a1                    # soma o tamanho do texto 2",
+                "_concat_tam2:",
+                "    lb   $t6, 0($t4)",
+                "    beqz $t6, _concat_aloca",
+                "    addi $t5, $t5, 1",
+                "    addi $t4, $t4, 1",
+                "    j    _concat_tam2",
+                "_concat_aloca:",
+                "    move $t7, $a0                    # guarda o texto 1 (o syscall usa $a0)",
+                "    addi $a0, $t5, 1                 # tamanho + 1 byte para o 0 final",
+                "    li   $v0, 9                      # syscall 9 (sbrk): aloca memória no heap",
+                "    syscall",
+                "    move $t4, $v0                    # $t4 = posição de escrita no texto novo",
+                "_concat_copia1:",
+                "    lb   $t6, 0($t7)",
+                "    beqz $t6, _concat_copia2",
+                "    sb   $t6, 0($t4)",
+                "    addi $t4, $t4, 1",
+                "    addi $t7, $t7, 1",
+                "    j    _concat_copia1",
+                "_concat_copia2:",
+                "    lb   $t6, 0($a1)",
+                "    beqz $t6, _concat_fim",
+                "    sb   $t6, 0($t4)",
+                "    addi $t4, $t4, 1",
+                "    addi $a1, $a1, 1",
+                "    j    _concat_copia2",
+                "_concat_fim:",
+                "    sb   $zero, 0($t4)               # termina o texto com o byte 0",
+                "    jr   $ra",
+            ]
+        if self.usa_comparacao_string:
+            self.texto += [
+                "",
+                "# _str_iguais: $a0 = texto 1, $a1 = texto 2  ->  $v0 = 1 se forem iguais, 0 se não",
+                "_str_iguais:",
+                "    lb   $t4, 0($a0)",
+                "    lb   $t5, 0($a1)",
+                "    bne  $t4, $t5, _str_diferentes",
+                "    beqz $t4, _str_iguais_sim        # chegou ao fim dos dois juntos: iguais",
+                "    addi $a0, $a0, 1",
+                "    addi $a1, $a1, 1",
+                "    j    _str_iguais",
+                "_str_iguais_sim:",
+                "    li   $v0, 1",
+                "    jr   $ra",
+                "_str_diferentes:",
+                "    li   $v0, 0",
+                "    jr   $ra",
+            ]
+
+    def imprimir(self, texto):
+        """Imprime o cabeçalho "--- Código Assembly (MIPS) ---" e o programa."""
+        print("\n--- Código Assembly (MIPS) ---")
+        print(texto, end="")
 
 
 # =============================================================================
@@ -3007,7 +3504,7 @@ class InterpretadorJedilang:
 #   léxico -> sintático            sempre rodam (para mostrar todos os erros desses níveis)
 #   semântico                      só se léxico + sintático não tiveram ERROS
 #   diagnósticos                   impressos aqui (erros e avisos de todas as fases juntos)
-#   TAC e interpretador            só se não houver nenhum ERRO (avisos não bloqueiam)
+#   TAC, assembly e interpretador  só se não houver nenhum ERRO (avisos não bloqueiam)
 #   AST e tabela de símbolos       sempre impressas no final (para estudo/depuração)
 #
 # Por que o semântico espera o sintático estar limpo: com erro sintático, o modo pânico
@@ -3055,6 +3552,16 @@ if diagnosticos.total_erros() == 0:
     gerador_tac = GeradorTAC(tabela_simbolos)
     gerador_tac.gerar(arvore_sintatica)
     gerador_tac.imprimir()
+
+    # Passo 4.1: Código final (assembly MIPS) a partir do TAC. Também é salvo num .asm ao lado
+    # do arquivo-fonte (testes/tac_funcoes.txt -> testes/tac_funcoes.asm), para abrir no MARS.
+    gerador_mips = GeradorMIPS(gerador_tac)
+    codigo_mips = gerador_mips.gerar()
+    gerador_mips.imprimir(codigo_mips)
+    arquivo_asm = os.path.splitext(nome_arquivo)[0] + ".asm"
+    with open(arquivo_asm, "w", encoding="utf-8") as saida_asm:
+        saida_asm.write(codigo_mips)
+    print(f"(assembly salvo em {arquivo_asm})")
 
 # Passo 5: Interpretador — só executa programas sem erros (avisos não bloqueiam)
 if diagnosticos.total_erros() == 0:
