@@ -1014,7 +1014,257 @@ class AnalisadorSemantico(VisitanteAST):
         return "bool"
 
 
-# --- 4. INTERPRETADOR (Para executar a AST e gerar o Holograma) ---
+# --- 4. GERADOR DE CÓDIGO INTERMEDIÁRIO (TAC: Three-Address Code) ---
+
+# Cada instrução tem no máximo três endereços: destino, operando 1 e operando 2.
+#   operador (+ - * / > < == != and or): dest = arg1 op arg2
+#   "="        : dest = arg1                (cópia)
+#   "int2float": dest = int2float arg1      (coerção anotada pelo semântico)
+#   "param"    : param arg1                 (empilha um argumento)
+#   "call"     : dest = call arg1, arg2     (arg1 = função, arg2 = nº de argumentos; dest pode ser None)
+#   "return"   : return arg1                (arg1 pode ser None)
+#   "label"    : dest:                      (rótulo de função ou de salto)
+#   "goto"     : goto dest
+#   "ifFalse"  : ifFalse arg1 goto dest     (salta para dest se arg1 for falso)
+#   "print"    : print arg1                 (TRANSMIT_HOLO)
+#   "halt"     : fim do código global
+InstrucaoTAC = namedtuple("InstrucaoTAC", ["op", "dest", "arg1", "arg2"])
+
+
+def formatar_tac(instrucao):
+    op, dest, arg1, arg2 = instrucao
+    if op == "label":
+        return f"{dest}:"
+    recuo = "    "
+    if op == "=":
+        return f"{recuo}{dest} = {arg1}"
+    if op == "int2float":
+        return f"{recuo}{dest} = int2float {arg1}"
+    if op == "param":
+        return f"{recuo}param {arg1}"
+    if op == "call":
+        chamada = f"call {arg1}, {arg2}"
+        return f"{recuo}{dest} = {chamada}" if dest else f"{recuo}{chamada}"
+    if op == "return":
+        return f"{recuo}return {arg1}" if arg1 is not None else f"{recuo}return"
+    if op == "goto":
+        return f"{recuo}goto {dest}"
+    if op == "ifFalse":
+        return f"{recuo}ifFalse {arg1} goto {dest}"
+    if op == "print":
+        return f"{recuo}print {arg1}"
+    if op == "halt":
+        return f"{recuo}halt"
+    return f"{recuo}{dest} = {arg1} {op} {arg2}"  # operador binário
+
+
+class GeradorTAC(VisitanteAST):
+    # Percorre a AST em pós-ordem: os filhos são visitados antes do nó que depende deles.
+    # Expressões devolvem o OPERANDO onde o resultado ficou (nome, literal ou temporário);
+    # comandos devolvem None. As instruções vão para a lista self.instrucoes.
+    def __init__(self, tabela=None):
+        self.instrucoes = []
+        self.contador_temp = 0
+        self.contador_rotulo = 0
+        self.escopos = [{}]  # pilha: nome no código-fonte -> nome usado no TAC
+        # Nomes que o usuário usou: temporários e variáveis renomeadas não podem colidir com eles
+        self.nomes_usados = set()
+        if tabela:
+            for escopo in tabela.historico:
+                self.nomes_usados.update(escopo.simbolos)
+
+    def gerar(self, ast):
+        self.visitar(ast)
+        return self.instrucoes
+
+    def texto(self):
+        return "\n".join(formatar_tac(i) for i in self.instrucoes)
+
+    def imprimir(self):
+        print("\n--- Código Intermediário (TAC) ---")
+        print(self.texto())
+
+    # --- Utilitários: emissão, temporários, rótulos e escopos ---
+
+    def emitir(self, op, dest=None, arg1=None, arg2=None):
+        self.instrucoes.append(InstrucaoTAC(op, dest, arg1, arg2))
+
+    def novo_temp(self):
+        while True:
+            self.contador_temp += 1
+            nome = f"t{self.contador_temp}"
+            if nome not in self.nomes_usados:  # pula 't1' se o usuário já tiver uma variável 't1'
+                return nome
+
+    def novo_rotulo(self):
+        self.contador_rotulo += 1
+        return f".L{self.contador_rotulo}"  # o '.' impede colisão com nomes de funções
+
+    def entrar_escopo(self):
+        self.escopos.append({})
+
+    def sair_escopo(self):
+        self.escopos.pop()
+
+    def declarar(self, nome):
+        # O TAC é uma lista plana, sem blocos: se o nome oculta (shadowing) outro visível,
+        # a nova variável recebe um nome único para não sobrescrever a de fora.
+        nome_tac = nome
+        if any(nome in escopo for escopo in self.escopos):
+            n = 1
+            while f"{nome}_{n}" in self.nomes_usados:
+                n += 1
+            nome_tac = f"{nome}_{n}"
+            self.nomes_usados.add(nome_tac)
+        self.escopos[-1][nome] = nome_tac
+        return nome_tac
+
+    def resolver(self, nome):
+        for escopo in reversed(self.escopos):
+            if nome in escopo:
+                return escopo[nome]
+        return nome
+
+    def converter(self, nodo, chave, operando):
+        # Aplica a coerção int -> float que o analisador semântico anotou em nodo["Coercoes"][chave]
+        if nodo.get("Coercoes", {}).get(chave) != "int -> float":
+            return operando
+        if re.fullmatch(r"\d+", operando):
+            return str(float(operando))  # literal inteiro vira literal float: 2 -> 2.0
+        temp = self.novo_temp()
+        self.emitir("int2float", temp, operando)
+        return temp
+
+    def gerar_bloco(self, comandos):
+        for comando in comandos:
+            if comando["TipoNodo"] == "ChamadaFuncaoUsuario":
+                self.gerar_chamada(comando, usa_valor=False)  # chamada solta: ninguém lê o retorno
+            else:
+                self.visitar(comando)
+
+    # --- Programa e funções ---
+
+    def visitar_Programa(self, nodo):
+        # Código global primeiro, terminado por 'halt'; as funções vêm depois.
+        # Assim a execução nunca "cai" dentro do corpo de uma função.
+        funcoes = [c for c in nodo["Corpo"] if c["TipoNodo"] == "DeclaracaoFuncao"]
+        globais = [c for c in nodo["Corpo"] if c["TipoNodo"] != "DeclaracaoFuncao"]
+        self.gerar_bloco(globais)
+        self.emitir("halt")
+        for funcao in funcoes:
+            self.visitar(funcao)
+
+    def visitar_DeclaracaoFuncao(self, nodo):
+        self.emitir("label", nodo["Nome"])
+        self.entrar_escopo()
+        for parametro in nodo["Parametros"]:
+            self.declarar(parametro["Nome"])
+        self.gerar_bloco(nodo["Bloco"])
+        self.sair_escopo()
+        if not self.instrucoes or self.instrucoes[-1].op != "return":
+            self.emitir("return")  # return implícito (função sem BECOME_ONE no final)
+
+    def visitar_Retorno(self, nodo):
+        valor = self.visitar(nodo["Valor"])
+        valor = self.converter(nodo, "Valor", valor)
+        self.emitir("return", arg1=valor)
+
+    def gerar_chamada(self, nodo, usa_valor):
+        # Como no slide da aula 12: cada argumento é avaliado, da esquerda para a direita,
+        # e logo emitido com 'param'. Depois vem o 'call' com o nº de argumentos.
+        for i, arg in enumerate(nodo["Argumentos"], start=1):
+            valor = self.visitar(arg)
+            valor = self.converter(nodo, f"Argumento {i}", valor)
+            self.emitir("param", arg1=valor)
+        destino = self.novo_temp() if usa_valor else None
+        self.emitir("call", destino, nodo["Nome"], len(nodo["Argumentos"]))
+        return destino
+
+    def visitar_ChamadaFuncaoUsuario(self, nodo):
+        return self.gerar_chamada(nodo, usa_valor=True)
+
+    # --- Comandos ---
+
+    def visitar_DeclaracaoVariavel(self, nodo):
+        valor = self.visitar(nodo["Valor"])  # antes de declarar: 'FORCE_FLOW x = x;' usa o x de fora
+        valor = self.converter(nodo, "Valor", valor)
+        self.emitir("=", self.declarar(nodo["Variavel"]), valor)
+
+    def visitar_Atribuicao(self, nodo):
+        valor = self.visitar(nodo["Valor"])
+        valor = self.converter(nodo, "Valor", valor)
+        self.emitir("=", self.resolver(nodo["Variavel"]), valor)
+
+    def visitar_ChamadaFuncao(self, nodo):
+        # TRANSMIT_HOLO(expr);
+        valor = self.visitar(nodo["Argumento"])
+        self.emitir("print", arg1=valor)
+
+    def visitar_CondicionalIf(self, nodo):
+        condicao = self.visitar(nodo["Condicao"])
+        tem_else = nodo["BlocoElse"] is not None
+        rotulo_else = self.novo_rotulo() if tem_else else None
+        rotulo_fim = self.novo_rotulo()
+        self.emitir("ifFalse", rotulo_else or rotulo_fim, condicao)
+
+        self.entrar_escopo()
+        self.gerar_bloco(nodo["BlocoIf"])
+        self.sair_escopo()
+
+        if tem_else:
+            self.emitir("goto", rotulo_fim)  # quem executou o if pula o else
+            self.emitir("label", rotulo_else)
+            self.entrar_escopo()
+            self.gerar_bloco(nodo["BlocoElse"])
+            self.sair_escopo()
+        self.emitir("label", rotulo_fim)
+
+    def visitar_LacoFor(self, nodo):
+        rotulo_ini = self.novo_rotulo()
+        rotulo_fim = self.novo_rotulo()
+        self.entrar_escopo()  # cabeçalho: a variável de controle vive aqui
+        self.visitar(nodo["Inicializacao"])
+        self.emitir("label", rotulo_ini)
+        condicao = self.visitar(nodo["Condicao"])
+        self.emitir("ifFalse", rotulo_fim, condicao)
+        self.entrar_escopo()
+        self.gerar_bloco(nodo["Bloco"])
+        self.sair_escopo()
+        self.visitar(nodo["Atualizacao"])
+        self.emitir("goto", rotulo_ini)
+        self.emitir("label", rotulo_fim)
+        self.sair_escopo()
+
+    # --- Expressões ---
+
+    def visitar_LiteralOuVariavel(self, nodo):
+        if nodo["Tipo"] == "TOKEN_IDENTIFIER":
+            return self.resolver(nodo["Valor"])
+        return nodo["Valor"]  # literal (inteiro, float, string com aspas, LIGHT/DARK): é a própria folha
+
+    def gerar_binaria(self, nodo):
+        # Pós-ordem: esquerda, direita e só então a operação, que ganha um temporário novo
+        esquerda = self.visitar(nodo["Esquerda"])
+        direita = self.visitar(nodo["Direita"])
+        esquerda = self.converter(nodo, "Esquerda", esquerda)
+        direita = self.converter(nodo, "Direita", direita)
+        temp = self.novo_temp()
+        operador = OPERADORES_SIMBOLO.get(nodo["Operador"], nodo["Operador"])
+        self.emitir(operador, temp, esquerda, direita)
+        return temp
+
+    visitar_OperacaoMatematica = gerar_binaria
+    visitar_OperacaoRelacional = gerar_binaria
+    visitar_OperacaoLogica = gerar_binaria
+
+
+# --- 5. INTERPRETADOR (Para executar a AST e gerar o Holograma) ---
+
+class RetornoFuncao(Exception):
+    # BECOME_ONE: interrompe o corpo da função (mesmo dentro de if/for) e leva o valor de volta
+    def __init__(self, valor):
+        self.valor = valor
+
 
 class InterpretadorJedilang:
     def __init__(self, ast):
@@ -1034,58 +1284,13 @@ class InterpretadorJedilang:
             self.memoria[nome_func] = nodo
 
         elif tipo == "ChamadaFuncaoUsuario":
-            nome_func = nodo["Nome"]
+            self.chamar_funcao(nodo)  # chamada solta: o valor de retorno é descartado
 
-            if nome_func not in self.memoria or self.memoria[nome_func].get("TipoNodo") != "DeclaracaoFuncao":
-                raise RuntimeError(f"Perturbação na força: Função '{nome_func}' não existe.")
-
-            def_funcao = self.memoria[nome_func]
-            parametros = def_funcao["Parametros"]
-            argumentos = nodo["Argumentos"]
-
-            if len(parametros) != len(argumentos):
-                raise RuntimeError(f"Erro em {nome_func}: esperava {len(parametros)} argumentos, recebeu {len(argumentos)}.")
-
-            # Avalia os argumentos passados
-            valores_args = [self.avaliar_expressao(arg) for arg in argumentos]
-
-            estado_anterior = {}
-            # Passa os argumentos para os parâmetros, guardando o valor antigo de nomes iguais para restaurá-lo depois.
-            # Atenção: a checagem de tipo abaixo compara com "int"/"float"/"string", mas param_dict["Tipo"]
-            # guarda a palavra da linguagem ("KYBER_CRYSTAL"...), então ela nunca dispara. Na prática,
-            # a verificação de tipos dos argumentos é feita antes, pelo analisador semântico.
-            for param_dict, valor in zip(parametros, valores_args):
-                tipo_esperado = param_dict["Tipo"]
-                nome_param = param_dict["Nome"]
-
-                # Validação estrita de tipo
-                if tipo_esperado == "int" and not isinstance(valor, int):
-                    raise RuntimeError(f"Erro de Tipo: Parâmetro '{nome_param}' esperava int, recebeu {type(valor).__name__}")
-                elif tipo_esperado == "float" and not isinstance(valor, float):
-                    # Facilita a conversão se for int
-                    if isinstance(valor, int):
-                        valor = float(valor)
-                    else:
-                        raise RuntimeError(f"Erro de Tipo: Parâmetro '{nome_param}' esperava float, recebeu {type(valor).__name__}")
-                elif tipo_esperado == "string" and not isinstance(valor, str):
-                    raise RuntimeError(f"Erro de Tipo: Parâmetro '{nome_param}' esperava string, recebeu {type(valor).__name__}")
-
-                if nome_param in self.memoria:
-                    estado_anterior[nome_param] = self.memoria[nome_param]
-                self.memoria[nome_param] = valor
-            # -----------------------------------------------------------------------------------------
-
-            # Executa o bloco de código da função
-            for stmt in def_funcao["Bloco"]:
-                self.executar_statement(stmt)
-
-            # Restaura a memória original para não vazar escopo
-            for param_dict in parametros:
-                nome_param = param_dict["Nome"]
-                if nome_param in estado_anterior:
-                    self.memoria[nome_param] = estado_anterior[nome_param]
-                else:
-                    del self.memoria[nome_param]
+        elif tipo == "Retorno":
+            valor = self.avaliar_expressao(nodo["Valor"])
+            if nodo.get("Coercoes", {}).get("Valor") == "int -> float":
+                valor = float(valor)  # coerção anotada pelo semântico (função BALANCE devolvendo int)
+            raise RetornoFuncao(valor)
 
         elif tipo == "DeclaracaoVariavel" or tipo == "Atribuicao":
             nome_var = nodo["Variavel"]
@@ -1096,12 +1301,82 @@ class InterpretadorJedilang:
             valor = self.avaliar_expressao(nodo["Argumento"])
             print(f"📡 [HOLOGRAMA]: {valor}")
 
+        elif tipo == "CondicionalIf":
+            # TRUST_THE_FORCE (cond) { ... } FEEL_THE_DARK_SIDE { ... }
+            if self.avaliar_expressao(nodo["Condicao"]):
+                for stmt in nodo["BlocoIf"]:
+                    self.executar_statement(stmt)
+            elif nodo["BlocoElse"] is not None:
+                for stmt in nodo["BlocoElse"]:
+                    self.executar_statement(stmt)
+
         elif tipo == "LacoFor":
             self.executar_statement(nodo["Inicializacao"])
             while self.avaliar_expressao(nodo["Condicao"]):
                 for stmt in nodo["Bloco"]:
                     self.executar_statement(stmt)
                 self.executar_statement(nodo["Atualizacao"])
+
+    def chamar_funcao(self, nodo):
+        # Executa uma função do usuário e devolve o valor do BECOME_ONE (ou None se não houver)
+        nome_func = nodo["Nome"]
+
+        if nome_func not in self.memoria or self.memoria[nome_func].get("TipoNodo") != "DeclaracaoFuncao":
+            raise RuntimeError(f"Perturbação na força: Função '{nome_func}' não existe.")
+
+        def_funcao = self.memoria[nome_func]
+        parametros = def_funcao["Parametros"]
+        argumentos = nodo["Argumentos"]
+
+        if len(parametros) != len(argumentos):
+            raise RuntimeError(f"Erro em {nome_func}: esperava {len(parametros)} argumentos, recebeu {len(argumentos)}.")
+
+        # Avalia os argumentos ANTES de trocar a memória (em fatorial(n - 1), o n ainda é o de quem chamou)
+        valores_args = [self.avaliar_expressao(arg) for arg in argumentos]
+
+        estado_anterior = {}
+        # Passa os argumentos para os parâmetros, guardando o valor antigo de nomes iguais para restaurá-lo depois.
+        # Atenção: a checagem de tipo abaixo compara com "int"/"float"/"string", mas param_dict["Tipo"]
+        # guarda a palavra da linguagem ("KYBER_CRYSTAL"...), então ela nunca dispara. Na prática,
+        # a verificação de tipos dos argumentos é feita antes, pelo analisador semântico.
+        for param_dict, valor in zip(parametros, valores_args):
+            tipo_esperado = param_dict["Tipo"]
+            nome_param = param_dict["Nome"]
+
+            # Validação estrita de tipo
+            if tipo_esperado == "int" and not isinstance(valor, int):
+                raise RuntimeError(f"Erro de Tipo: Parâmetro '{nome_param}' esperava int, recebeu {type(valor).__name__}")
+            elif tipo_esperado == "float" and not isinstance(valor, float):
+                # Facilita a conversão se for int
+                if isinstance(valor, int):
+                    valor = float(valor)
+                else:
+                    raise RuntimeError(f"Erro de Tipo: Parâmetro '{nome_param}' esperava float, recebeu {type(valor).__name__}")
+            elif tipo_esperado == "string" and not isinstance(valor, str):
+                raise RuntimeError(f"Erro de Tipo: Parâmetro '{nome_param}' esperava string, recebeu {type(valor).__name__}")
+
+            if nome_param in self.memoria:
+                estado_anterior[nome_param] = self.memoria[nome_param]
+            self.memoria[nome_param] = valor
+        # -----------------------------------------------------------------------------
+
+        valor_retorno = None
+        try:
+            # Executa o bloco de código da função
+            for stmt in def_funcao["Bloco"]:
+                self.executar_statement(stmt)
+        except RetornoFuncao as retorno:
+            # BECOME_ONE: o corpo para na hora e o valor volta para quem chamou
+            valor_retorno = retorno.valor
+        finally:
+            # Restaura a memória original para não vazar escopo (também quando houve BECOME_ONE)
+            for param_dict in parametros:
+                nome_param = param_dict["Nome"]
+                if nome_param in estado_anterior:
+                    self.memoria[nome_param] = estado_anterior[nome_param]
+                else:
+                    del self.memoria[nome_param]
+        return valor_retorno
 
     def avaliar_expressao(self, nodo):
         tipo = nodo.get("TipoNodo")
@@ -1116,6 +1391,20 @@ class InterpretadorJedilang:
                 return float(val)
             elif nodo["Tipo"] == "TOKEN_STRING_LITERAL":
                 return val.replace('"', '')
+            elif val in ("LIGHT", "DARK"):
+                return val == "LIGHT"  # LIGHT = verdadeiro, DARK = falso
+
+        elif tipo == "ChamadaFuncaoUsuario":
+            # Chamada dentro de expressão: usa o valor do BECOME_ONE
+            return self.chamar_funcao(nodo)
+
+        elif tipo == "OperacaoLogica":
+            esq = self.avaliar_expressao(nodo["Esquerda"])
+            dir = self.avaliar_expressao(nodo["Direita"])
+            op = nodo["Operador"]
+
+            if op in ("ALLIANCE", "AND"): return esq and dir
+            if op in ("DIVIDED", "OR"): return esq or dir
 
         elif tipo == "OperacaoMatematica":
             esq = self.avaliar_expressao(nodo["Esquerda"])
@@ -1140,7 +1429,7 @@ class InterpretadorJedilang:
         return None
 
 
-# --- 5. EXECUÇÃO PRINCIPAL ---
+# --- 6. EXECUÇÃO PRINCIPAL ---
 
 nome_arquivo = sys.argv[1] if len(sys.argv) > 1 else "codigo.txt"
 # Se não existir a partir da pasta atual, procura na pasta do próprio Jedilang.py
@@ -1175,7 +1464,14 @@ else:
 
 diagnosticos.imprimir()
 
-# Passo 4: Interpretador — só executa programas sem erros (avisos não bloqueiam)
+# Passo 4: Geração de código intermediário (TAC) — só para programas sem erros (avisos não bloqueiam)
+gerador_tac = None
+if diagnosticos.total_erros() == 0:
+    gerador_tac = GeradorTAC(tabela_simbolos)
+    gerador_tac.gerar(arvore_sintatica)
+    gerador_tac.imprimir()
+
+# Passo 5: Interpretador — só executa programas sem erros (avisos não bloqueiam)
 if diagnosticos.total_erros() == 0:
     interpretador = InterpretadorJedilang(arvore_sintatica)
     try:

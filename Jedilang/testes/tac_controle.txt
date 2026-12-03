@@ -1,0 +1,12 @@
+/* TAC de controle de fluxo: if/else e for viram rotulos e saltos (ifFalse / goto) */
+FORCE_FLOW n = 3;
+
+TRUST_THE_FORCE (n STRONGER_THAN 2) {
+    TRANSMIT_HOLO(n);
+} FEEL_THE_DARK_SIDE {
+    TRANSMIT_HOLO(0);
+}
+
+TRAINING_ROUTINE (FORCE_FLOW i = 0; i WEAKER_THAN n; i = i + 1) {
+    TRANSMIT_HOLO(i);
+}

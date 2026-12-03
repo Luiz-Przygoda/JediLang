@@ -1,0 +1,13 @@
+/* TAC de funcoes: definicao (rotulo + corpo + return), param/call,
+   chamada aninhada como argumento e chamada solta (sem temporario) */
+COUNCIL_ORDER KYBER_CRYSTAL soma(KYBER_CRYSTAL a, KYBER_CRYSTAL b) {
+    BECOME_ONE a + b;
+}
+
+COUNCIL_ORDER anunciar(PROPHECY msg) {
+    TRANSMIT_HOLO(msg);
+}
+
+FORCE_FLOW x = soma(2, 3);
+FORCE_FLOW y = soma(x, soma(1, 2));    // os 'param' da chamada interna nao se misturam com os da externa
+anunciar("fim");
