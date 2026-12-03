@@ -139,6 +139,7 @@ FORCE_FLOW d = (a + b) * c;   →   t1 = a + b
 |---|---|
 | `InterpretadorJedilang` | Percorre a AST: `executar_statement` (comandos), `avaliar_expressao` (expressões), `chamar_funcao`. |
 | `RetornoFuncao` | Exceção que implementa `BECOME_ONE`: sai de qualquer profundidade de if/for e volta para `chamar_funcao`. |
+| `escopos` | Memória em **pilha de escopos** (lista de dicts), como a tabela de símbolos: `declarar` grava no topo, `atribuir` altera onde a variável existe, `buscar` vai do topo ao global. `executar_bloco` empilha e desempilha um escopo para cada bloco de if/else e corpo de for. |
 
 ```
 COUNCIL_ORDER KYBER_CRYSTAL fatorial(KYBER_CRYSTAL n) {
@@ -149,7 +150,7 @@ FORCE_FLOW f5 = fatorial(5) + 0.5;
 TRANSMIT_HOLO(f5);                       → 📡 [HOLOGRAMA]: 120.5
 ```
 
-Em `chamar_funcao`, os argumentos são avaliados **antes** de trocar a memória. Os valores antigos dos parâmetros ficam em `estado_anterior` e são restaurados no `finally`. É isso que faz a recursão funcionar.
+Em `chamar_funcao`, os argumentos são avaliados **antes** de trocar a memória. Depois a pilha vira `[global, escopo dos parâmetros]`: a função vê as globais e os próprios parâmetros, mas não as locais de quem chamou (escopo léxico). No `finally`, a pilha de quem chamou volta. É isso que faz a recursão funcionar.
 
 ---
 
@@ -437,7 +438,7 @@ Só int → float, porque é um alargamento e não perde informação. A convers
 Com `sempre_retorna()`, uma análise conservadora: só garante retorno um `BECOME_ONE` direto, ou um if **com** else em que os dois lados garantem. Um if sem else pode não executar, e um for pode rodar zero vezes. Com retorno declarado, a falha é erro. Com retorno inferido, é aviso.
 
 **12. Como funciona a recursão?**
-No semântico, a função é inserida na tabela **antes** de analisar o corpo, então o nome já existe na chamada recursiva. No interpretador, `chamar_funcao` avalia os argumentos com os valores atuais, guarda os valores antigos dos parâmetros e os restaura no `finally`. O `BECOME_ONE` lança `RetornoFuncao`, que sai de dentro de if e for até `chamar_funcao`. No TAC, a recursão é só um `call fatorial, 1` dentro do próprio rótulo `fatorial:`.
+No semântico, a função é inserida na tabela **antes** de analisar o corpo, então o nome já existe na chamada recursiva. No interpretador, `chamar_funcao` avalia os argumentos com os valores atuais e roda o corpo com a pilha `[global, parâmetros]`; no `finally`, a pilha de quem chamou (com o `n` dele) volta. O `BECOME_ONE` lança `RetornoFuncao`, que sai de dentro de if e for até `chamar_funcao`. No TAC, a recursão é só um `call fatorial, 1` dentro do próprio rótulo `fatorial:`.
 
 **13. Por que um temporário novo para cada operação?**
 Porque é simples e correto: cada valor intermediário tem um nome único, atribuído uma vez só (parecido com SSA). Isso facilita otimizações. Reaproveitar espaço é trabalho da alocação de registradores, que percebe quando um temporário "morreu".
@@ -446,7 +447,7 @@ Porque é simples e correto: cada valor intermediário tem um nome único, atrib
 O interpretador já existia antes do TAC e percorre a AST decorada, como um *tree-walking interpreter*. O TAC é a representação intermediária para a próxima etapa, um back-end que gere código de máquina. Executar o TAC exigiria uma máquina virtual com pilha de params e rótulos, o que ficou fora do escopo.
 
 **15. Como o shadowing é tratado em cada fase?**
-O semântico permite, com aviso. O TAC é uma lista plana, sem blocos, e por isso renomeia a variável interna (`declarar()` em `GeradorTAC`: `base` → `base_1`). O interpretador **não** trata isso: ele tem uma memória única (ver a limitação 4 da seção 7).
+O semântico permite, com aviso. O TAC é uma lista plana, sem blocos, e por isso renomeia a variável interna (`declarar()` em `GeradorTAC`: `base` → `base_1`). O interpretador cria a variável interna no escopo do topo da sua pilha (`declarar`), então a de fora não é tocada e volta a valer quando o bloco termina.
 
 ---
 
@@ -460,18 +461,11 @@ O semântico permite, com aviso. O TAC é uma lista plana, sem blocos, e por iss
    Ele também gera 2 avisos de shadowing: os parâmetros `aura` e `status` ocultam as globais.
 2. **`TOKEN_TIPO_DADO` não é usado** pelo parser, uma sobra de versão anterior. Efeito colateral: `string`, `int` e `float` viram palavras reservadas, e `FORCE_FLOW int = 2;` dá erro sintático.
 3. **A checagem de tipo em tempo de execução do interpretador nunca dispara.** Em `chamar_funcao`, ela compara o tipo do parâmetro com `"int"`, `"float"` e `"string"`, mas o tipo guardado é a palavra da linguagem (`"KYBER_CRYSTAL"`...). Na prática, quem verifica os argumentos é o semântico.
-4. **O interpretador não tem escopo de bloco**, porque usa uma memória única. Uma variável declarada num if, for ou função continua existindo depois. Num shadowing dentro de bloco, ele sobrescreve a variável de fora. Teste:
-   ```
-   FORCE_FLOW x = 1;
-   TRUST_THE_FORCE (LIGHT) { FORCE_FLOW x = 2; TRANSMIT_HOLO(x); }
-   TRANSMIT_HOLO(x);
-   ```
-   O TAC está certo (`x_1 = 2`, `print x_1`, `print x`, que imprimiria 2 e 1), mas o interpretador imprime 2 e **2**.
-5. **ALLIANCE e DIVIDED têm a mesma precedência**, com associatividade à esquerda: `LIGHT DIVIDED LIGHT ALLIANCE DARK` = `(LIGHT or LIGHT) and DARK` = `False`. Em C/Python, `and` prende mais, e o resultado seria `True`.
-6. **Palavras reservadas sem regra na gramática:** `LIGHTSABER_DUEL` (while), `COMM_RECEIVE` (input) e `HOLOCRON` (class) são reconhecidas pelo léxico, mas o parser responde "Comando não reconhecido".
-7. **Falta sintaxe básica:** não existe menos unário (`-1` é erro; use `0 - 1`), nem `>` ou `<` como símbolos. Float precisa de dígitos dos dois lados do ponto (`2.5`, não `.5`) e strings não têm sequências de escape.
-8. **Divisão por zero só é detectada com literal** (`x / 0`). Com variável, o Python lança `ZeroDivisionError` na execução. O `except` do main captura e imprime "construção ainda não suportada na execução (ZeroDivisionError...)", uma mensagem enganosa que sobrou da época em que o interpretador era incompleto.
-9. **Passada única:** uma função precisa ser declarada antes de ser chamada, e não há recursão mútua.
-10. **`BECOME_ONE` exige expressão.** Não existe `BECOME_ONE;` para sair de uma função THE_VOID.
-11. **`TRANSMIT_HOLO` de DESTINY imprime `True`/`False`**, a representação do Python, e não `LIGHT`/`DARK`.
-12. **O TAC não é executado nem otimizado:** nenhum temporário é reaproveitado e não há alocação de registradores nem geração de código de máquina. A correção do TAC é conferida por inspeção, comparando com o que se espera nos testes.
+4. **ALLIANCE e DIVIDED têm a mesma precedência**, com associatividade à esquerda: `LIGHT DIVIDED LIGHT ALLIANCE DARK` = `(LIGHT or LIGHT) and DARK` = `False`. Em C/Python, `and` prende mais, e o resultado seria `True`.
+5. **Palavras reservadas sem regra na gramática:** `LIGHTSABER_DUEL` (while), `COMM_RECEIVE` (input) e `HOLOCRON` (class) são reconhecidas pelo léxico, mas o parser responde "Comando não reconhecido".
+6. **Falta sintaxe básica:** não existe menos unário (`-1` é erro; use `0 - 1`), nem `>` ou `<` como símbolos. Float precisa de dígitos dos dois lados do ponto (`2.5`, não `.5`) e strings não têm sequências de escape.
+7. **Divisão por zero só é detectada com literal** (`x / 0`). Com variável, o Python lança `ZeroDivisionError` na execução. O `except` do main captura e imprime "construção ainda não suportada na execução (ZeroDivisionError...)", uma mensagem enganosa que sobrou da época em que o interpretador era incompleto.
+8. **Passada única:** uma função precisa ser declarada antes de ser chamada, e não há recursão mútua.
+9. **`BECOME_ONE` exige expressão.** Não existe `BECOME_ONE;` para sair de uma função THE_VOID.
+10. **`TRANSMIT_HOLO` de DESTINY imprime `True`/`False`**, a representação do Python, e não `LIGHT`/`DARK`.
+11. **O TAC não é executado nem otimizado:** nenhum temporário é reaproveitado e não há alocação de registradores nem geração de código de máquina. A correção do TAC é conferida por inspeção, comparando com o que se espera nos testes.

@@ -2665,18 +2665,23 @@ class GeradorTAC(VisitanteAST):
 # Decisões de projeto:
 #   - Valores JediLang viram valores Python: KYBER_CRYSTAL -> int, BALANCE -> float,
 #     PROPHECY -> str (sem as aspas), LIGHT/DARK -> True/False.
-#   - MEMÓRIA: um único dicionário nome -> valor. Uma declaração de função também é
-#     guardada nele (nome -> nodo DeclaracaoFuncao) quando o comando é executado.
-#   - CHAMADA DE FUNÇÃO: os argumentos são avaliados antes de tudo; os parâmetros são
-#     gravados na memória, guardando o valor antigo de nomes iguais, e restaurados no fim.
-#     Isso permite recursão (fatorial(n - 1) não estraga o n de quem chamou).
+#   - MEMÓRIA COM ESCOPOS: uma PILHA de dicionários nome -> valor (self.escopos), a mesma
+#     ideia da TabelaSimbolos do semântico. O fundo da pilha é o escopo global; cada bloco
+#     de if/else empilha um escopo, o for empilha dois (cabeçalho, onde vive o i, e corpo).
+#     Ao sair do bloco, o escopo é desempilhado e as variáveis dele somem.
+#       * declarar: grava SEMPRE no escopo do topo (por isso um shadowing cria uma
+#         variável nova e não estraga a de fora);
+#       * atribuir: altera a variável no escopo mais interno onde ela existe;
+#       * buscar: procura do topo para o fundo, e vence a primeira encontrada.
+#     Declarações de função ficam no escopo global (nome -> nodo DeclaracaoFuncao).
+#   - CHAMADA DE FUNÇÃO: os argumentos são avaliados antes de tudo; depois a pilha vira
+#     [global, escopo dos parâmetros]: a função enxerga as globais e os próprios parâmetros,
+#     mas não as variáveis locais de quem chamou (escopo léxico). No fim a pilha antiga
+#     volta. Isso permite recursão (fatorial(n - 1) não estraga o n de quem chamou).
 #   - BECOME_ONE é a exceção RetornoFuncao: ela "pula" para fora de quantos if/for houver
 #     dentro do corpo e é capturada em chamar_funcao, que devolve o valor.
 #   - Coerções anotadas pelo semântico: só a do retorno precisa ser aplicada aqui; nas
 #     contas, o Python já mistura int e float sozinho, e '/' já é divisão real.
-#   - Limitação: blocos não criam escopo na memória. Uma variável declarada dentro de um
-#     if/for/função continua existindo depois, e um shadowing num bloco sobrescreve a
-#     variável de fora (o TAC trata isso renomeando; o interpretador não).
 
 class RetornoFuncao(Exception):
     """Exceção usada para implementar BECOME_ONE.
@@ -2701,8 +2706,8 @@ class InterpretadorJedilang:
 
     Atributos:
         ast (dict): o nodo Programa.
-        memoria (dict[str, object]): variáveis (nome -> valor) e funções declaradas
-            (nome -> nodo DeclaracaoFuncao), num único espaço de nomes.
+        escopos (list[dict[str, object]]): pilha de escopos; escopos[0] é o global
+            (variáveis globais e funções declaradas) e escopos[-1] é o mais interno.
 
     Uso:
         InterpretadorJedilang(ast).executar()
@@ -2713,7 +2718,57 @@ class InterpretadorJedilang:
             ast (dict): a AST que passou por todas as verificações (sem erros).
         """
         self.ast = ast
-        self.memoria = {}
+        self.escopos = [{}]  # começa só com o escopo global
+
+    # --- Memória: pilha de escopos ---
+
+    def entrar_escopo(self):
+        """Empilha um escopo vazio (início de um bloco de if/else, for ou função)."""
+        self.escopos.append({})
+
+    def sair_escopo(self):
+        """Desempilha o escopo atual: as variáveis declaradas nele deixam de existir."""
+        self.escopos.pop()
+
+    def declarar(self, nome, valor):
+        """FORCE_FLOW: cria a variável no escopo do TOPO, mesmo que o nome exista fora (shadowing)."""
+        self.escopos[-1][nome] = valor
+
+    def atribuir(self, nome, valor):
+        """x = valor: altera a variável no escopo mais interno onde ela existe.
+
+        O semântico já garantiu que ela foi declarada; se por algum motivo não achar,
+        cria no escopo atual (rede de segurança).
+        """
+        for escopo in reversed(self.escopos):
+            if nome in escopo:
+                escopo[nome] = valor
+                return
+        self.escopos[-1][nome] = valor
+
+    def buscar(self, nome):
+        """Retorna o valor do nome, procurando do escopo mais interno para o global.
+
+        Lança:
+            KeyError: se o nome não existir em nenhum escopo (não acontece depois do semântico).
+        """
+        for escopo in reversed(self.escopos):
+            if nome in escopo:
+                return escopo[nome]
+        raise KeyError(nome)
+
+    def executar_bloco(self, comandos):
+        """Executa uma lista de comandos dentro de um escopo novo, que some ao final.
+
+        O finally garante que o escopo é desempilhado mesmo quando um BECOME_ONE
+        (exceção RetornoFuncao) sai do meio do bloco.
+        """
+        self.entrar_escopo()
+        try:
+            for stmt in comandos:
+                self.executar_statement(stmt)
+        finally:
+            self.sair_escopo()
 
     def executar(self):
         """Imprime o cabeçalho da execução e executa os comandos globais em ordem.
@@ -2746,7 +2801,7 @@ class InterpretadorJedilang:
 
         if tipo == "DeclaracaoFuncao":
             nome_func = nodo["Nome"]
-            self.memoria[nome_func] = nodo
+            self.escopos[0][nome_func] = nodo  # funções ficam sempre no escopo global
 
         elif tipo == "ChamadaFuncaoUsuario":
             self.chamar_funcao(nodo)  # chamada solta: o valor de retorno é descartado
@@ -2757,12 +2812,15 @@ class InterpretadorJedilang:
                 valor = float(valor)  # coerção anotada pelo semântico (função BALANCE devolvendo int)
             raise RetornoFuncao(valor)
 
-        elif tipo == "DeclaracaoVariavel" or tipo == "Atribuicao":
-            # Em tempo de execução, declarar e atribuir são a mesma coisa: gravar na memória única
-            # (o semântico já garantiu que a variável existe e que o tipo é compatível)
-            nome_var = nodo["Variavel"]
+        elif tipo == "DeclaracaoVariavel":
+            # Valor avaliado ANTES de declarar: em 'FORCE_FLOW x = x;' o x da direita é o de fora
             valor = self.avaliar_expressao(nodo["Valor"])
-            self.memoria[nome_var] = valor
+            self.declarar(nodo["Variavel"], valor)  # cria no escopo atual (shadowing não estraga a de fora)
+
+        elif tipo == "Atribuicao":
+            # Altera a variável que já existe (o semântico garantiu isso e que o tipo é compatível)
+            valor = self.avaliar_expressao(nodo["Valor"])
+            self.atribuir(nodo["Variavel"], valor)
 
         elif tipo == "ChamadaFuncao" and nodo["Funcao"] == "TRANSMIT_HOLO":
             valor = self.avaliar_expressao(nodo["Argumento"])
@@ -2770,29 +2828,33 @@ class InterpretadorJedilang:
 
         elif tipo == "CondicionalIf":
             # TRUST_THE_FORCE (cond) { ... } FEEL_THE_DARK_SIDE { ... }
+            # Cada bloco roda num escopo próprio: o que for declarado nele some no fim
             if self.avaliar_expressao(nodo["Condicao"]):
-                for stmt in nodo["BlocoIf"]:
-                    self.executar_statement(stmt)
+                self.executar_bloco(nodo["BlocoIf"])
             elif nodo["BlocoElse"] is not None:
-                for stmt in nodo["BlocoElse"]:
-                    self.executar_statement(stmt)
+                self.executar_bloco(nodo["BlocoElse"])
 
         elif tipo == "LacoFor":
             # Mesma ordem do for do C: inicializa uma vez; testa a condição antes de cada volta;
-            # executa o corpo e, depois dele, o passo
-            self.executar_statement(nodo["Inicializacao"])
-            while self.avaliar_expressao(nodo["Condicao"]):
-                for stmt in nodo["Bloco"]:
-                    self.executar_statement(stmt)
-                self.executar_statement(nodo["Atualizacao"])
+            # executa o corpo e, depois dele, o passo.
+            # Dois escopos, como no semântico e no TAC: o do cabeçalho (onde vive o i, que some
+            # quando o laço acaba) e o do corpo (novo a cada volta).
+            self.entrar_escopo()
+            try:
+                self.executar_statement(nodo["Inicializacao"])
+                while self.avaliar_expressao(nodo["Condicao"]):
+                    self.executar_bloco(nodo["Bloco"])
+                    self.executar_statement(nodo["Atualizacao"])
+            finally:
+                self.sair_escopo()
 
     def chamar_funcao(self, nodo):
         """Executa uma função do usuário e devolve o valor do BECOME_ONE (ou None se não houver).
 
-        Passos: (1) acha a declaração na memória; (2) confere a quantidade de argumentos;
-        (3) avalia os argumentos; (4) grava os parâmetros, guardando os valores antigos de
-        nomes iguais; (5) executa o corpo até o fim ou até um RetornoFuncao; (6) restaura
-        a memória (no finally, então também acontece quando houve BECOME_ONE).
+        Passos: (1) acha a declaração no escopo global; (2) confere a quantidade de argumentos;
+        (3) avalia os argumentos; (4) monta o escopo dos parâmetros e troca a pilha por
+        [global, parâmetros]; (5) executa o corpo até o fim ou até um RetornoFuncao;
+        (6) devolve a pilha de quem chamou (no finally, então também acontece com BECOME_ONE).
 
         Parâmetros:
             nodo (dict): ChamadaFuncaoUsuario {"Nome", "Argumentos", ...}.
@@ -2804,29 +2866,30 @@ class InterpretadorJedilang:
             RuntimeError: função inexistente ou nº de argumentos errado. Nunca acontece
             num programa que passou pelo semântico; é só uma rede de segurança.
 
-        Exemplo: em fatorial(3) -> fatorial(2) -> fatorial(1), cada chamada guarda o n de
-        quem chamou em 'estado_anterior' e o devolve ao terminar.
+        Exemplo: em fatorial(3) -> fatorial(2) -> fatorial(1), cada chamada roda com a sua
+        própria pilha [global, {n: ...}]; ao terminar, a pilha de quem chamou (com o n dele) volta.
         """
         nome_func = nodo["Nome"]
+        globais = self.escopos[0]
 
-        if nome_func not in self.memoria or self.memoria[nome_func].get("TipoNodo") != "DeclaracaoFuncao":
+        if nome_func not in globais or not isinstance(globais[nome_func], dict) or globais[nome_func].get("TipoNodo") != "DeclaracaoFuncao":
             raise RuntimeError(f"Perturbação na força: Função '{nome_func}' não existe.")
 
-        def_funcao = self.memoria[nome_func]
+        def_funcao = globais[nome_func]
         parametros = def_funcao["Parametros"]
         argumentos = nodo["Argumentos"]
 
         if len(parametros) != len(argumentos):
             raise RuntimeError(f"Erro em {nome_func}: esperava {len(parametros)} argumentos, recebeu {len(argumentos)}.")
 
-        # Avalia os argumentos ANTES de trocar a memória (em fatorial(n - 1), o n ainda é o de quem chamou)
+        # Avalia os argumentos ANTES de trocar a pilha (em fatorial(n - 1), o n ainda é o de quem chamou)
         valores_args = [self.avaliar_expressao(arg) for arg in argumentos]
 
-        estado_anterior = {}
-        # Passa os argumentos para os parâmetros, guardando o valor antigo de nomes iguais para restaurá-lo depois.
+        # Escopo da função: os parâmetros recebem os argumentos.
         # Atenção: a checagem de tipo abaixo compara com "int"/"float"/"string", mas param_dict["Tipo"]
         # guarda a palavra da linguagem ("KYBER_CRYSTAL"...), então ela nunca dispara. Na prática,
         # a verificação de tipos dos argumentos é feita antes, pelo analisador semântico.
+        escopo_funcao = {}
         for param_dict, valor in zip(parametros, valores_args):
             tipo_esperado = param_dict["Tipo"]
             nome_param = param_dict["Nome"]
@@ -2843,10 +2906,11 @@ class InterpretadorJedilang:
             elif tipo_esperado == "string" and not isinstance(valor, str):
                 raise RuntimeError(f"Erro de Tipo: Parâmetro '{nome_param}' esperava string, recebeu {type(valor).__name__}")
 
-            if nome_param in self.memoria:
-                estado_anterior[nome_param] = self.memoria[nome_param]
-            self.memoria[nome_param] = valor
-        # -----------------------------------------------------------------------------
+            escopo_funcao[nome_param] = valor
+
+        # A função enxerga só as globais e os próprios parâmetros, não as locais de quem chamou
+        pilha_de_quem_chamou = self.escopos
+        self.escopos = [globais, escopo_funcao]
 
         valor_retorno = None
         try:
@@ -2857,13 +2921,8 @@ class InterpretadorJedilang:
             # BECOME_ONE: o corpo para na hora e o valor volta para quem chamou
             valor_retorno = retorno.valor
         finally:
-            # Restaura a memória original para não vazar escopo (também quando houve BECOME_ONE)
-            for param_dict in parametros:
-                nome_param = param_dict["Nome"]
-                if nome_param in estado_anterior:
-                    self.memoria[nome_param] = estado_anterior[nome_param]
-                else:
-                    del self.memoria[nome_param]
+            # Devolve a pilha de quem chamou (também quando houve BECOME_ONE)
+            self.escopos = pilha_de_quem_chamou
         return valor_retorno
 
     def avaliar_expressao(self, nodo):
@@ -2891,7 +2950,10 @@ class InterpretadorJedilang:
             val = nodo["Valor"]
             if nodo["Tipo"] == "TOKEN_IDENTIFIER":
                 # O texto de erro é só uma rede de segurança: o semântico já garante que a variável existe
-                return self.memoria.get(val, f"Erro: Variável '{val}' não existe")
+                try:
+                    return self.buscar(val)
+                except KeyError:
+                    return f"Erro: Variável '{val}' não existe"
             elif nodo["Tipo"] == "TOKEN_INT_LITERAL":
                 return int(val)
             elif nodo["Tipo"] == "TOKEN_FLOAT_LITERAL":

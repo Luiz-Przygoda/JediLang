@@ -44,3 +44,4 @@ O dicionário completo da linguagem está em [Jedilang/pergaminho_do_jedi.txt](J
 | `Jedilang/testes/tac_expressoes.txt` | TAC de `d = (a + b) * c` (teste do slide) |
 | `Jedilang/testes/tac_funcoes.txt` | TAC de funções: rótulo, `param`, `call`, `return` e chamada aninhada |
 | `Jedilang/testes/tac_controle.txt` | TAC de `if/else` e `for`: rótulos, `ifFalse` e `goto` |
+| `Jedilang/testes/interpretador_escopos.txt` | Escopos na execução: shadowing num bloco não altera a variável de fora |
