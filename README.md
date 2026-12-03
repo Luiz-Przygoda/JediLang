@@ -2,6 +2,8 @@
 
 Linguagem de programação temática de Star Wars, com compilador escrito em Python, desenvolvida para a disciplina de Compiladores.
 
+📚 **Material de estudo:** [ESTUDO.md](ESTUDO.md) explica cada fase em detalhe, o TAC de `d = (a + b) * c` passo a passo, o roteiro da apresentação e as perguntas prováveis.
+
 O compilador ([Jedilang/Jedilang.py](Jedilang/Jedilang.py)) passa por cinco fases:
 
 1. **Análise léxica**: gera tokens com linha e coluna.
