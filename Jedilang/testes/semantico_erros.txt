@@ -1,5 +1,5 @@
-/* Cada linha marcada tem um erro semantico proposital.
-   O analisador deve relatar TODOS, sem parar no primeiro e sem cascata. */
+/* Teste de erros semanticos: cada linha marcada tem um erro (ou aviso) proposital. Esperado: 23 erros e 7 avisos.
+   O analisador deve relatar TODOS, sem parar no primeiro e sem cascata (tipo "erro"); o programa NAO e executado. */
 FORCE_FLOW vidas = 3;
 FORCE_FLOW nome = "Luke";
 FORCE_FLOW vidas = 5;                     // ERRO: declaracao duplicada

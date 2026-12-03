@@ -1,4 +1,4 @@
-/* Programa semanticamente correto: deve compilar e executar */
+/* Programa semanticamente correto (0 erros, 1 aviso de shadowing): coercao int->float, concatenacao, funcoes, for e if. Deve gerar TAC e executar */
 FORCE_FLOW base = 10;
 FORCE_FLOW taxa = 2.5;
 FORCE_FLOW total = base * taxa;      // int * float -> float (coercao implicita)

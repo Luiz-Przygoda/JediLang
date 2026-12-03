@@ -1,3 +1,142 @@
+"""
+===============================================================================
+ JEDILANG - compilador de uma linguagem de programação temática de Star Wars
+===============================================================================
+
+Trabalho da disciplina de Compiladores. Este arquivo contém o compilador
+COMPLETO da JediLang, em Python puro (só biblioteca padrão): lê um arquivo de
+código-fonte, analisa, gera código intermediário e executa o programa.
+
+-------------------------------------------------------------------------------
+ 1. O QUE É A JEDILANG
+-------------------------------------------------------------------------------
+Uma linguagem imperativa pequena, com TIPAGEM ESTÁTICA e INFERÊNCIA DE TIPOS,
+em que as palavras-chave são expressões do universo Star Wars. Ela tem:
+  - variáveis cujo tipo é inferido do valor inicial e não muda mais
+    (FORCE_FLOW x = 10;  ->  x é KYBER_CRYSTAL para sempre);
+  - funções com parâmetros tipados e tipo de retorno opcional (COUNCIL_ORDER);
+  - if/else (TRUST_THE_FORCE / FEEL_THE_DARK_SIDE) e for (TRAINING_ROUTINE);
+  - saída na tela com TRANSMIT_HOLO, que imprime um "holograma";
+  - comentários de linha  // ...   e de bloco  /* ... */ ;
+  - todo comando simples termina em ';' e todo bloco fica entre { e }.
+
+Palavras-chave (o dicionário original está em pergaminho_do_jedi.txt):
+
+  JediLang            Python   C / Java        Observação
+  ------------------  -------  --------------  -------------------------------
+  FORCE_FLOW          (nada)   int x = ...;    declara variável (tipo inferido)
+  COUNCIL_ORDER       def      tipo f(...)     declara função
+  BECOME_ONE          return   return          devolve o valor da função
+  TRUST_THE_FORCE     if       if              condicional
+  FEEL_THE_DARK_SIDE  else     else            senão
+  TRAINING_ROUTINE    for      for             laço (início; condição; passo)
+  TRANSMIT_HOLO       print    printf          saída na tela
+  LIGHTSABER_DUEL     while    while           reservada: o parser ainda não aceita
+  COMM_RECEIVE        input    scanf           reservada: o parser ainda não aceita
+  HOLOCRON            class    struct          reservada: o parser ainda não aceita
+  STRONGER_THAN       >        >               relacional
+  WEAKER_THAN         <        <               relacional
+  EQUALS_THE_BALANCE  ==       ==              relacional
+  DISCORD             !=       !=              relacional
+  ALLIANCE  (ou AND)  and      &&              lógico
+  DIVIDED   (ou OR)   or       ||              lógico
+  LIGHT               True     true            valor DESTINY
+  DARK                False    false           valor DESTINY
+  THE_VOID            None     void            "sem valor"
+  + - * /             + - * /  + - * /         '/' é sempre divisão real
+
+Tipos:
+
+  JediLang       Interno  Python  C       Exemplo de valor
+  -------------  -------  ------  ------  ------------------------------------
+  KYBER_CRYSTAL  int      int     int     42
+  BALANCE        float    float   double  2.5  (dígitos dos dois lados do ponto)
+  PROPHECY       string   str     char*   "Yoda"  (sem quebra de linha/escapes)
+  DESTINY        bool     bool    bool    LIGHT ou DARK
+  THE_VOID       void     None    void    retorno de função que não devolve nada
+
+  A única conversão implícita é KYBER_CRYSTAL -> BALANCE (alargamento, não perde
+  nada). BALANCE -> KYBER_CRYSTAL é erro, porque perderia a parte decimal.
+
+Exemplo de programa:
+
+  /* Fatorial na JediLang */
+  COUNCIL_ORDER KYBER_CRYSTAL fatorial(KYBER_CRYSTAL n) {
+      TRUST_THE_FORCE (n WEAKER_THAN 2) {
+          BECOME_ONE 1;
+      }
+      BECOME_ONE n * fatorial(n - 1);          // recursão
+  }
+
+  FORCE_FLOW resultado = fatorial(5);          // tipo inferido: KYBER_CRYSTAL
+  TRUST_THE_FORCE (resultado STRONGER_THAN 100) {
+      TRANSMIT_HOLO("Mestre " + "Jedi");       // PROPHECY + PROPHECY = concatenação
+  } FEEL_THE_DARK_SIDE {
+      TRANSMIT_HOLO(resultado);
+  }
+  TRAINING_ROUTINE (FORCE_FLOW i = 0; i WEAKER_THAN 3; i = i + 1) {
+      TRANSMIT_HOLO(i * 1.5);                  // KYBER_CRYSTAL * BALANCE -> BALANCE
+  }
+
+  Saída da execução:
+      📡 [HOLOGRAMA]: Mestre Jedi
+      📡 [HOLOGRAMA]: 0.0
+      📡 [HOLOGRAMA]: 1.5
+      📡 [HOLOGRAMA]: 3.0
+
+-------------------------------------------------------------------------------
+ 2. AS 5 FASES DO COMPILADOR E O FLUXO DE DADOS
+-------------------------------------------------------------------------------
+  código-fonte (texto)
+      |  fase 1 - LÉXICO: tokenize()                                  [seção 1]
+      v
+  lista de Token(tipo, lexema, linha, coluna)  +  "lacunas" (onde houve erro léxico)
+      |  fase 2 - SINTÁTICO: ParserJedilang.parse()  (LL(1), modo pânico)   [seção 2]
+      v
+  AST: dicionários aninhados {"TipoNodo": ..., "Linha": ..., "Coluna": ...}
+      |  fase 3 - SEMÂNTICO: AnalisadorSemantico.analisar()                [seção 3]
+      |           (só roda se as fases 1 e 2 terminarem sem erros)
+      v
+  AST DECORADA (+ "TipoInferido", "Coercoes", "Assinatura")  +  TabelaSimbolos
+      |  fase 4 - CÓDIGO INTERMEDIÁRIO: GeradorTAC.gerar()                 [seção 4]
+      |           (só roda se não houver nenhum erro)
+      v
+  TAC: lista de InstrucaoTAC, impressa como  "t1 = a + b",  "ifFalse t1 goto .L1"...
+
+  AST DECORADA
+      |  fase 5 - EXECUÇÃO: InterpretadorJedilang.executar()               [seção 5]
+      |           (só roda se não houver nenhum erro)
+      v
+  📡 [HOLOGRAMA]: ...      (o interpretador percorre a AST; o TAC não é executado,
+                            ele é o que um back-end usaria para gerar código de máquina)
+
+  Todas as fases registram erros e avisos num único RelatorioDiagnosticos [seção 0],
+  com linha e coluna, para mostrar todos os problemas de uma vez. A seção 6 é o
+  "main": encadeia as fases e decide quais podem rodar.
+
+-------------------------------------------------------------------------------
+ 3. COMO RODAR
+-------------------------------------------------------------------------------
+  python Jedilang/Jedilang.py                                   # compila Jedilang/codigo.txt
+  python Jedilang/Jedilang.py Jedilang/testes/tac_expressoes.txt
+
+  O caminho é procurado a partir da pasta atual e, se não existir, a partir da
+  pasta deste arquivo. A saída vem nesta ordem: contagem de tokens, diagnósticos,
+  TAC, execução, AST (JSON) e tabela de símbolos. O processo termina com código
+  0 se não houve erros e 1 se houve (avisos não contam).
+
+-------------------------------------------------------------------------------
+ 4. ORGANIZAÇÃO DESTE ARQUIVO
+-------------------------------------------------------------------------------
+  0. Diagnósticos ........ Diagnostico, ErroCompilacao, RelatorioDiagnosticos
+  1. Léxico .............. tokens, Token, PADRAO_SCANNER, tokenize()
+  2. Sintático ........... ParserJedilang (um método parse_* por regra da gramática)
+  3. Semântico ........... Simbolo, Escopo, TabelaSimbolos, VisitanteAST, AnalisadorSemantico
+  4. Código intermediário  InstrucaoTAC, formatar_tac(), GeradorTAC
+  5. Interpretador ....... RetornoFuncao, InterpretadorJedilang
+  6. Execução principal .. lê o arquivo e encadeia as fases
+"""
+
 import re
 import json
 import os
@@ -7,7 +146,9 @@ from collections import namedtuple
 # Saída sempre em UTF-8 (acentos e emojis corretos no painel do VS Code / Code Runner)
 sys.stdout.reconfigure(encoding="utf-8")
 
+# =============================================================================
 # --- 0. DIAGNÓSTICOS (Erros e avisos com linha e coluna) ---
+# =============================================================================
 #
 # Infraestrutura compartilhada por TODAS as fases (léxica, sintática e semântica).
 # Em vez de cada fase dar print() ou parar no primeiro problema, todas registram aqui
@@ -16,6 +157,16 @@ sys.stdout.reconfigure(encoding="utf-8")
 #   - mostrar vários erros de uma vez (o usuário corrige tudo numa rodada só);
 #   - diferenciar ERRO (bloqueia a execução) de AVISO (só alerta, ex.: variável não usada);
 #   - decidir, no main, se o semântico e o interpretador devem rodar (total_erros() == 0).
+#
+# Entrada : chamadas erro()/aviso() vindas de cada fase (ou uma ErroCompilacao do parser).
+# Saída   : o bloco "--- Diagnósticos: N erro(s), M aviso(s) ---", com o trecho do código
+#           e um '^' embaixo da coluna exata do problema.
+# Decisões de projeto:
+#   - diagnósticos idênticos (mesma mensagem no mesmo ponto) são guardados uma vez só;
+#   - a impressão é ordenada por (linha, coluna), e não pela fase que achou o problema,
+#     para o relatório ser lido de cima para baixo junto com o código;
+#   - o parser não chama erro() diretamente: ele LANÇA ErroCompilacao, que interrompe o
+#     comando atual; quem captura (parse_StatementList) registra e se recupera.
 
 # Um diagnóstico = severidade ("ERRO"/"AVISO"), fase ("Léxico"/"Sintático"/"Semântico"),
 # mensagem e posição no código-fonte.
@@ -23,8 +174,31 @@ Diagnostico = namedtuple("Diagnostico", ["severidade", "fase", "mensagem", "linh
 
 
 class ErroCompilacao(Exception):
-    # Lançado pelo parser para abandonar o comando atual (recuperação em modo pânico)
+    """Exceção lançada pelo parser para abandonar o comando atual (recuperação em modo pânico).
+
+    O parser não tenta "consertar" o comando com erro: ele lança esta exceção, que sobe
+    até parse_StatementList. Lá o erro é registrado no relatório e o parser pula tokens
+    até um ponto seguro (sincronizar) para continuar analisando o resto do arquivo.
+
+    Atributos:
+        fase (str): fase que detectou o erro (o parser usa "Sintático").
+        mensagem (str): texto do erro mostrado ao usuário.
+        linha, coluna (int | None): posição do erro no código-fonte.
+        indice_token (int | None): posição na lista de tokens onde o parser falhou.
+            Serve para comparar com as "lacunas" do léxico e não reportar um erro
+            sintático que é só consequência de um erro léxico.
+    """
+
     def __init__(self, fase, mensagem, linha=None, coluna=None, indice_token=None):
+        """Guarda os dados do erro.
+
+        Parâmetros:
+            fase (str): "Sintático" (é o único uso hoje).
+            mensagem (str): descrição do problema, ex.: "Esperava ';', encontrou 'FORCE_FLOW'".
+            linha (int | None): linha do erro (começa em 1).
+            coluna (int | None): coluna do erro (começa em 1).
+            indice_token (int | None): índice do token atual do parser no momento do erro.
+        """
         super().__init__(mensagem)
         self.fase = fase
         self.mensagem = mensagem
@@ -34,13 +208,38 @@ class ErroCompilacao(Exception):
 
 
 class RelatorioDiagnosticos:
-    # Acumula erros e avisos de todas as fases para a compilação não parar na primeira falha
+    """Acumula erros e avisos de todas as fases para a compilação não parar na primeira falha.
+
+    Um único objeto desta classe é criado no main e passado para o léxico, o parser e o
+    analisador semântico. No fim, imprimir() mostra tudo, e total_erros() decide se as
+    fases seguintes (semântico, TAC, interpretador) podem rodar.
+
+    Atributos:
+        linhas_fonte (list[str]): o código-fonte quebrado em linhas, para imprimir o trecho
+            de cada problema com o '^' embaixo.
+        itens (list[Diagnostico]): os diagnósticos na ordem em que foram registrados.
+        _vistos (set[Diagnostico]): conjunto usado para descartar diagnósticos repetidos.
+    """
+
     def __init__(self, codigo_fonte):
+        """Cria um relatório vazio.
+
+        Parâmetros:
+            codigo_fonte (str): o texto completo do programa JediLang sendo compilado.
+        """
         self.linhas_fonte = codigo_fonte.splitlines()
         self.itens = []
         self._vistos = set()
 
     def _adicionar(self, severidade, fase, mensagem, linha, coluna):
+        """Registra um diagnóstico, ignorando duplicatas exatas.
+
+        Parâmetros:
+            severidade (str): "ERRO" ou "AVISO".
+            fase (str): "Léxico", "Sintático" ou "Semântico".
+            mensagem (str): texto mostrado ao usuário.
+            linha, coluna (int | None): posição no código (None = fim do arquivo/sem posição).
+        """
         diagnostico = Diagnostico(severidade, fase, mensagem, linha, coluna)
         if diagnostico in self._vistos:  # mesma mensagem no mesmo ponto: não repete
             return
@@ -48,22 +247,53 @@ class RelatorioDiagnosticos:
         self.itens.append(diagnostico)
 
     def erro(self, fase, mensagem, linha=None, coluna=None):
+        """Registra um ERRO (bloqueia o semântico, o TAC e a execução, conforme a fase).
+
+        Parâmetros:
+            fase (str): fase que encontrou o problema, ex.: "Léxico".
+            mensagem (str): descrição, ex.: "Símbolo desconhecido '$' (perturbação na Força)."
+            linha, coluna (int | None): posição do problema (começam em 1).
+        """
         self._adicionar("ERRO", fase, mensagem, linha, coluna)
 
     def aviso(self, fase, mensagem, linha=None, coluna=None):
+        """Registra um AVISO: algo suspeito que NÃO impede a compilação nem a execução.
+
+        Exemplos: variável nunca lida, shadowing, código inalcançável.
+
+        Parâmetros:
+            fase (str): fase que encontrou o problema (hoje só o "Semântico" gera avisos).
+            mensagem (str): descrição do aviso.
+            linha, coluna (int | None): posição do problema.
+        """
         self._adicionar("AVISO", fase, mensagem, linha, coluna)
 
     def registrar(self, excecao):
+        """Registra como ERRO uma ErroCompilacao capturada pelo parser.
+
+        Parâmetros:
+            excecao (ErroCompilacao): exceção com fase, mensagem, linha e coluna.
+        """
         self.erro(excecao.fase, excecao.mensagem, excecao.linha, excecao.coluna)
 
     def total_erros(self):
+        """Retorna (int) quantos diagnósticos são ERRO. Zero = o programa pode seguir adiante."""
         return sum(1 for d in self.itens if d.severidade == "ERRO")
 
     def total_avisos(self):
+        """Retorna (int) quantos diagnósticos são AVISO."""
         return sum(1 for d in self.itens if d.severidade == "AVISO")
 
     def imprimir(self):
+        """Imprime o cabeçalho com os totais e cada diagnóstico, ordenados por linha e coluna.
+
+        Formato de cada item:
+            [ERRO SEMÂNTICO] linha 9, coluna 15: Variável 'poder' não declarada.
+                 9 | TRANSMIT_HOLO(poder);
+                   |               ^
+        """
         print(f"\n--- Diagnósticos: {self.total_erros()} erro(s), {self.total_avisos()} aviso(s) ---")
+        # Diagnóstico sem linha (fim do arquivo) recebe 10**9 para ir para o final da lista
         for d in sorted(self.itens, key=lambda d: (d.linha or 10**9, d.coluna or 0)):
             local = f"linha {d.linha}, coluna {d.coluna}" if d.linha else "fim do arquivo"
             print(f"[{d.severidade} {d.fase.upper()}] {local}: {d.mensagem}")
@@ -74,8 +304,44 @@ class RelatorioDiagnosticos:
                 print(f"       | {' ' * (d.coluna - 1)}^")
 
 
+# =============================================================================
 # --- 1. ANALISADOR LÉXICO (O Dicionário) ---
+# =============================================================================
+#
+# Papel: transformar o texto do programa (uma sequência de caracteres) numa sequência
+# de TOKENS, as "palavras" da linguagem, cada uma com sua categoria e posição.
+#
+#     FORCE_FLOW d = (a + b) * c;
+#     -> TOKEN_CHAVE 'FORCE_FLOW' (1,1), TOKEN_IDENTIFIER 'd' (1,12), TOKEN_ASSIGN '=' (1,14),
+#        TOKEN_SIMBOLO '(' (1,16), TOKEN_IDENTIFIER 'a' (1,17), TOKEN_OP_MATH '+' (1,19), ...
+#
+# Entrada : o código-fonte (str).
+# Saída   : (lista de Token, conjunto de "lacunas"); erros léxicos vão para o relatório.
+#
+# Decisões de projeto:
+#   - Duas etapas. (1) Um ÚNICO regex (PADRAO_SCANNER) varre o texto e corta em pedaços:
+#     espaço, comentário, string, separador ou "palavra". (2) Cada separador/palavra é
+#     CLASSIFICADO pelo dicionário 'tokens', testando as categorias em ordem com fullmatch.
+#   - A ordem do dicionário importa: palavras-chave vêm antes de TOKEN_IDENTIFIER (senão
+#     FORCE_FLOW viraria identificador) e FLOAT antes de INT. Como é fullmatch, um nome
+#     como 'FEEL_THE_DARK_SIDEcl' não casa com a palavra-chave e vira identificador.
+#   - O scanner roda sobre o texto original, sem pré-processamento: assim cada token
+#     sabe sua linha e coluna exatas, que as outras fases usam nas mensagens de erro.
+#   - Recuperação de erros: símbolo desconhecido e string sem fechar são reportados e
+#     DESCARTADOS, e a análise continua. O índice onde algo foi descartado vira uma
+#     "lacuna", para o parser não reportar um segundo erro que é só consequência deste.
+#   - Comentários e espaços não viram tokens, mas suas quebras de linha são contadas.
 
+# Dicionário de categorias: nome do token -> regex que o lexema inteiro precisa casar.
+#   TOKEN_CHAVE        palavras-chave de comando (algumas só reservadas, ver cabeçalho)
+#   TOKEN_TIPO_VALOR   tipos (KYBER_CRYSTAL...) e valores literais especiais (LIGHT, DARK, THE_VOID)
+#   TOKEN_OP_LOGICO    operadores relacionais e lógicos escritos por extenso
+#   TOKEN_OP_MATH      + - * /
+#   TOKEN_FLOAT_LITERAL / TOKEN_INT_LITERAL   números (float exige dígitos dos dois lados: 2.5)
+#   TOKEN_IDENTIFIER   nomes de variáveis e funções: letra ou '_' seguido de letras/dígitos/'_'
+#   TOKEN_ASSIGN / TOKEN_SIMBOLO              '=' e a pontuação ( ) { } ; ,
+# Repare que '>' '<' '!' não existem: comparações usam palavras (STRONGER_THAN...).
+# Também não há menos unário: '-1' gera erro sintático (use 0 - 1).
 tokens = {
     "TOKEN_CHAVE": r"HOLOCRON|FORCE_FLOW|COUNCIL_ORDER|TRUST_THE_FORCE|FEEL_THE_DARK_SIDE|LIGHTSABER_DUEL|TRAINING_ROUTINE|TRANSMIT_HOLO|COMM_RECEIVE|BECOME_ONE",
     "TOKEN_TIPO_VALOR": r"KYBER_CRYSTAL|PROPHECY|BALANCE|DESTINY|LIGHT|DARK|THE_VOID",
@@ -91,7 +357,8 @@ tokens = {
     "TOKEN_SIMBOLO": r"[(){};,]",
 }
 
-# Cada token carrega sua posição no código-fonte (linha e coluna, começando em 1).
+# Um token: 'tipo' é a categoria (ex.: "TOKEN_IDENTIFIER"), 'lexema' é o texto exato
+# encontrado no código (ex.: "aura") e 'linha'/'coluna' dão a posição (começando em 1).
 # Adicionado para o semântico: o parser copia essa posição para os nodos da AST, e assim
 # o analisador semântico consegue apontar o lugar exato de cada erro.
 Token = namedtuple("Token", ["tipo", "lexema", "linha", "coluna"])
@@ -114,14 +381,37 @@ PADRAO_SCANNER = re.compile(r'''
 ''', re.VERBOSE | re.DOTALL)
 
 def tokenize(codigo, diagnosticos):
-    # Devolve (lista de tokens, lacunas). As 'lacunas' dizem ao parser onde o léxico
-    # descartou algo inválido, para ele não reportar um erro sintático que é só consequência.
+    """Fase 1 (léxico): transforma o código-fonte em uma lista de tokens com linha e coluna.
+
+    Percorre o texto com PADRAO_SCANNER. Espaços e comentários são pulados; strings viram
+    TOKEN_STRING_LITERAL; separadores e palavras são classificados pelo dicionário 'tokens'.
+    O que não se encaixa em nenhuma categoria é um erro léxico: é reportado e descartado
+    (recuperação léxica), e a análise continua.
+
+    Parâmetros:
+        codigo (str): o texto completo do programa JediLang.
+        diagnosticos (RelatorioDiagnosticos): onde os erros léxicos são registrados.
+
+    Retorna:
+        tuple[list[Token], set[int]]: (tokens, lacunas). As 'lacunas' dizem ao parser onde o
+        léxico descartou algo inválido (índice na lista de tokens), para ele não reportar
+        um erro sintático que é só consequência do erro léxico.
+
+    Também imprime a linha "Tokens encontrados: N | Erros lexicos: M".
+
+    Exemplo:
+        FORCE_FLOW c = 3 $ 4;
+        -> tokens: FORCE_FLOW, c, =, 3, 4, ;   ('$' foi descartado)
+        -> lacunas: {4}   (o '$' estaria entre o '3' (índice 3) e o '4' (índice 4))
+        -> erro: "Símbolo desconhecido '$' (perturbação na Força)." na linha 1, coluna 18
+    """
     resultado = []
     erros = 0
     linha, inicio_linha = 1, 0  # inicio_linha = índice do 1º caractere da linha atual (para calcular a coluna)
     lacunas = set()  # índices na lista de tokens onde algo inválido foi descartado
 
     for m in PADRAO_SCANNER.finditer(codigo):
+        # m.lastgroup = nome do grupo do regex que casou (ESPACO, STRING, PALAVRA...)
         categoria, lexema = m.lastgroup, m.group()
         coluna = m.start() - inicio_linha + 1
 
@@ -129,6 +419,8 @@ def tokenize(codigo, diagnosticos):
             resultado.append(Token("TOKEN_STRING_LITERAL", lexema, linha, coluna))
 
         elif categoria in ("SEPARADOR", "PALAVRA"):
+            # Testa as categorias na ordem do dicionário; a primeira que casar o lexema
+            # INTEIRO vence. Se nenhuma casar, fica o tipo de "perturbação" (erro léxico).
             tipo_encontrado = "TOKEN_DISTURBANCE_IN_THE_FORCE"
             for tipo, padrao in tokens.items():
                 if re.fullmatch(padrao, lexema):
@@ -152,8 +444,11 @@ def tokenize(codigo, diagnosticos):
             erros = erros + 1
             lacunas.add(len(resultado))
             diagnosticos.erro("Léxico", "Comentário de bloco '/*' nunca é fechado com '*/'.", linha, coluna)
+            # Sem '*/', todo o resto do arquivo faz parte do comentário: não há mais tokens
             break
 
+        # Atualiza linha/coluna: espaços, comentários de bloco e strings podem conter quebras
+        # de linha. A nova linha começa logo depois do último '\n' deste lexema.
         quebras = lexema.count("\n")
         if quebras:
             linha += quebras
@@ -163,17 +458,108 @@ def tokenize(codigo, diagnosticos):
     return resultado, lacunas
 
 
+# =============================================================================
 # --- 2. ANALISADOR SINTÁTICO (A Gramática LL(1)) ---
+# =============================================================================
+#
+# Papel: verificar se a sequência de tokens segue a GRAMÁTICA da JediLang e montar a
+# AST (Árvore Sintática Abstrata), a estrutura que as fases seguintes percorrem.
+#
+# Entrada : lista de Token + lacunas do léxico.
+# Saída   : AST como dicionários aninhados; erros sintáticos vão para o relatório.
+#
+# Gramática (EBNF: { } = repete 0 ou mais vezes, [ ] = opcional, | = alternativa).
+# Cada regra é implementada por um método parse_<Regra>:
+#
+#   Programa      -> StatementList EOF
+#   StatementList -> { Statement }                         (para em '}' ou EOF)
+#   Statement     -> VarDecl | FunctionDecl | IfStmt | ForStmt | FuncCall | ReturnStmt
+#                  | UserFuncCall ';' | Assignment ';'
+#   VarDecl       -> FORCE_FLOW ID '=' Expr ';'
+#   Assignment    -> ID '=' Expr
+#   FunctionDecl  -> COUNCIL_ORDER [TIPO] ID '(' [Parametro { ',' Parametro }] ')' Block
+#   Parametro     -> TIPO ID
+#   Block         -> '{' StatementList '}'
+#   IfStmt        -> TRUST_THE_FORCE '(' Expr ')' Block [FEEL_THE_DARK_SIDE Block]
+#   ForStmt       -> TRAINING_ROUTINE '(' VarDecl Expr ';' Assignment ')' Block
+#   FuncCall      -> TRANSMIT_HOLO '(' Expr ')' ';'
+#   ReturnStmt    -> BECOME_ONE Expr ';'
+#   UserFuncCall  -> ID '(' [Expr { ',' Expr }] ')'
+#   Expr          -> RelExpr  { (ALLIANCE | DIVIDED | AND | OR) RelExpr }
+#   RelExpr       -> MathExpr { (STRONGER_THAN | WEAKER_THAN | EQUALS_THE_BALANCE | DISCORD) MathExpr }
+#   MathExpr      -> Term     { ('+' | '-') Term }
+#   Term          -> Primary  { ('*' | '/') Primary }
+#   Primary       -> UserFuncCall | ID | INT | FLOAT | STRING | TIPO_VALOR | '(' Expr ')'
+#
+#   (TIPO e TIPO_VALOR = qualquer TOKEN_TIPO_VALOR; quem rejeita "LIGHT" como tipo ou
+#    "KYBER_CRYSTAL" como valor é o semântico.)
+#
+# Precedência, da MENOR para a MAIOR: lógicos (ALLIANCE e DIVIDED no MESMO nível) <
+# relacionais < '+' '-' < '*' '/' < parênteses. Quanto mais "funda" a regra, mais forte
+# ela prende os operandos: em 'a + b * c' o Term (b * c) é montado antes do '+'.
+#
+# Decisões de projeto:
+#   - DESCIDA RECURSIVA LL(1): lê da esquerda para a direita, constrói a derivação mais à
+#     esquerda e escolhe cada regra olhando só o token atual (FORCE_FLOW -> VarDecl,
+#     TRUST_THE_FORCE -> IfStmt...). É simples de escrever à mão, um método por regra,
+#     e dá mensagens de erro precisas ("Esperava ';'..."), porque o parser sabe sempre o
+#     que espera a seguir.
+#   - Sem recursão à esquerda: 'MathExpr -> MathExpr + Term' faria o método chamar a si
+#     mesmo para sempre. Foi reescrita como 'Term { + Term }' (um laço while), que ainda
+#     monta a árvore associativa à esquerda: a - b - c = (a - b) - c.
+#   - O único ponto que espia além do token atual é "ID seguido de '('" (chamada) contra
+#     "ID seguido de '='" (atribuição). Equivale à gramática FATORADA à esquerda
+#     (Statement -> ID Resto; Resto -> '(' Args ')' ';' | '=' Expr ';'), que é LL(1).
+#   - RECUPERAÇÃO EM MODO PÂNICO: ao achar um erro, o método lança ErroCompilacao; o
+#     parse_StatementList captura, registra e chama sincronizar(), que descarta tokens
+#     até um ponto seguro (';', '}' ou o início de um comando). Assim, um único arquivo
+#     pode mostrar vários erros sintáticos, sem parar no primeiro.
+#   - Cada nodo recebe "Linha"/"Coluna" (via posicao()), usados nas mensagens do semântico.
+#
+# Formato da AST: cada nodo é um dict com "TipoNodo". Tipos possíveis:
+#   Programa, DeclaracaoVariavel, Atribuicao, DeclaracaoFuncao, Retorno, CondicionalIf,
+#   LacoFor, ChamadaFuncao (TRANSMIT_HOLO), ChamadaFuncaoUsuario, OperacaoLogica,
+#   OperacaoRelacional, OperacaoMatematica, LiteralOuVariavel.
+#   Parâmetros de função são dicts simples {"Tipo", "Nome", "Linha", "Coluna"}.
+#   Blocos são listas de comandos (não há um nodo "Bloco").
 
 class ParserJedilang:
+    """Analisador sintático LL(1) por descida recursiva, com recuperação em modo pânico.
+
+    Cada regra da gramática (ver o bloco acima) é um método parse_<Regra> que consome os
+    tokens daquela construção e devolve o nodo da AST correspondente.
+
+    Atributos:
+        INICIO_COMANDO (set[str]): palavras que iniciam um comando; são pontos de
+            sincronização do modo pânico.
+        tokens (list[Token]): tokens produzidos pelo léxico.
+        pos (int): índice do token atual (o "cursor" do parser).
+        diagnosticos (RelatorioDiagnosticos): onde os erros são registrados.
+        lacunas_lexicas (set[int]): índices onde o léxico descartou algo inválido.
+        eof (Token): token artificial "EOF" devolvido quando os tokens acabam.
+
+    Uso:
+        parser = ParserJedilang(lista_tokens, diagnosticos, lacunas)
+        ast = parser.parse()      # {"TipoNodo": "Programa", "Corpo": [...]}
+    """
+
     # Pontos de sincronização do modo pânico: o próximo comando começa em um destes
     INICIO_COMANDO = {"FORCE_FLOW", "COUNCIL_ORDER", "TRUST_THE_FORCE", "TRANSMIT_HOLO", "BECOME_ONE", "TRAINING_ROUTINE"}
 
     def __init__(self, tokens, diagnosticos, lacunas_lexicas=None):
+        """Prepara o parser para ler os tokens a partir do primeiro.
+
+        Parâmetros:
+            tokens (list[Token]): saída do tokenize().
+            diagnosticos (RelatorioDiagnosticos): relatório compartilhado.
+            lacunas_lexicas (set[int] | None): índices de tokens descartados pelo léxico.
+        """
         self.tokens = tokens
         self.pos = 0
         self.diagnosticos = diagnosticos
         self.lacunas_lexicas = lacunas_lexicas or set()
+        # O EOF fica logo depois do último token, para um erro "encontrou fim do arquivo"
+        # apontar para o fim do código, e não para a linha 1
         if tokens:
             ultimo = tokens[-1]
             self.eof = Token("EOF", "", ultimo.linha, ultimo.coluna + len(ultimo.lexema))
@@ -181,24 +567,62 @@ class ParserJedilang:
             self.eof = Token("EOF", "", 1, 1)
 
     def token_atual(self):
+        """Retorna (Token) o token na posição atual, ou o token EOF se a lista acabou.
+
+        Nunca avança o cursor: é o "olhar sem consumir" (lookahead de 1 token) do LL(1).
+        """
         if self.pos < len(self.tokens):
             return self.tokens[self.pos]
         return self.eof
 
     def posicao(self, token=None):
-        # Adicionado para o semântico: devolve {"Linha", "Coluna"} do token. Os métodos parse_*
-        # espalham esse dicionário no nodo (**pos), e é dali que AnalisadorSemantico.erro() lê a posição.
+        """Retorna a posição de um token no formato usado pelos nodos da AST.
+
+        Adicionado para o semântico: os métodos parse_* espalham esse dicionário no nodo
+        (**pos), e é dali que AnalisadorSemantico.erro() lê a posição.
+
+        Parâmetros:
+            token (Token | None): token desejado; se None, usa o token atual.
+
+        Retorna:
+            dict: {"Linha": int, "Coluna": int}
+        """
         token = token or self.token_atual()
         return {"Linha": token.linha, "Coluna": token.coluna}
 
     def erro(self, mensagem, linha=None, coluna=None):
+        """Lança ErroCompilacao para abandonar o comando atual (não retorna).
+
+        Parâmetros:
+            mensagem (str): texto do erro sintático.
+            linha, coluna (int | None): posição a reportar; se omitidas, usa a do token atual.
+
+        Lança:
+            ErroCompilacao: com fase "Sintático" e o índice do token atual (self.pos).
+        """
         token = self.token_atual()
         raise ErroCompilacao("Sintático", mensagem, linha or token.linha, coluna or token.coluna, self.pos)
 
     def descrever(self, token):
+        """Retorna (str) como mostrar o token numa mensagem: o lexema, ou "fim do arquivo" para EOF."""
         return "fim do arquivo" if token.tipo == "EOF" else token.lexema
 
     def consumir(self, tipo_esperado=None, lexema_esperado=None):
+        """Confere o token atual, avança o cursor e devolve o lexema consumido.
+
+        É o "match" clássico do parser LL(1): se o token não for o esperado, é erro sintático.
+
+        Parâmetros:
+            tipo_esperado (str | None): categoria exigida, ex.: "TOKEN_IDENTIFIER".
+            lexema_esperado (str | None): texto exigido, ex.: ";" ou "FORCE_FLOW".
+            Se os dois forem None, consome qualquer token.
+
+        Retorna:
+            str: o lexema do token consumido (ex.: o nome da variável).
+
+        Lança:
+            ErroCompilacao: "Esperava ';', encontrou 'FORCE_FLOW'" e semelhantes.
+        """
         token = self.token_atual()
         tipo, lexema = token.tipo, token.lexema
         if tipo_esperado and tipo != tipo_esperado:
@@ -214,9 +638,18 @@ class ParserJedilang:
         return lexema
 
     def parse(self):
+        """Ponto de entrada do parser. Retorna (dict) a AST completa: o nodo Programa."""
         return self.parse_Programa()
 
     def parse_Programa(self):
+        """Regra: Programa -> StatementList EOF
+
+        Lê todos os comandos do nível global. Se sobrar um '}' sem '{' correspondente
+        (StatementList para em '}'), reporta o erro, pula o '}' e continua lendo.
+
+        Retorna:
+            dict: {"TipoNodo": "Programa", "Corpo": [comandos...]}
+        """
         corpo = self.parse_StatementList()
         # Recuperação: '}' sem '{' correspondente no nível global
         while self.token_atual().tipo != "EOF":
@@ -227,6 +660,21 @@ class ParserJedilang:
         return {"TipoNodo": "Programa", "Corpo": corpo}
 
     def parse_StatementList(self):
+        """Regra: StatementList -> { Statement }     (até encontrar '}' ou EOF)
+
+        É AQUI que mora a recuperação em modo pânico: cada comando é lido dentro de um
+        try. Se parse_Statement lançar ErroCompilacao, o erro é registrado (a menos que
+        seja consequência de um erro léxico) e sincronizar() pula até um ponto seguro;
+        depois o laço segue com o próximo comando.
+
+        Retorna:
+            list[dict]: os comandos lidos com sucesso (os com erro ficam de fora).
+
+        Exemplo (testes/sintatico_erros.txt):
+            FORCE_FLOW a = 1          <- falta ';': erro, sincroniza no FORCE_FLOW seguinte
+            FORCE_FLOW b = ;          <- falta expressão: erro, sincroniza consumindo o ';'
+            TRANSMIT_HOLO(a);         <- lido normalmente
+        """
         statements = []
         while self.token_atual().tipo != "EOF" and self.token_atual().lexema != "}":
             inicio = self.pos
@@ -244,7 +692,13 @@ class ParserJedilang:
         return statements
 
     def sincronizar(self):
-        # Descarta tokens até ';' (consumido), '}' ou o início de um novo comando
+        """Modo pânico: descarta tokens até ';' (consumido), '}' ou o início de um novo comando.
+
+        - ';' é consumido, porque marca o fim do comando com erro;
+        - '}' NÃO é consumido: ele fecha um bloco e quem tem que lê-lo é o parse_Block;
+        - uma palavra de INICIO_COMANDO NÃO é consumida: ela começa o próximo comando,
+          que será analisado normalmente.
+        """
         while self.token_atual().tipo != "EOF":
             lexema = self.token_atual().lexema
             if lexema == ";":
@@ -255,6 +709,21 @@ class ParserJedilang:
             self.pos += 1
 
     def parse_Statement(self):
+        """Regra: Statement -> VarDecl | FunctionDecl | IfStmt | ForStmt | FuncCall | ReturnStmt
+                            | UserFuncCall ';' | Assignment ';'
+
+        Escolhe a alternativa olhando só o token atual (LL(1)): cada comando começa com
+        uma palavra-chave diferente. O único caso que precisa de mais informação é o
+        identificador: 'dobro(2);' é chamada e 'x = 2;' é atribuição, então o parser espia
+        o token seguinte ('(' ou não).
+
+        Retorna:
+            dict: o nodo do comando (DeclaracaoVariavel, CondicionalIf, Atribuicao...).
+
+        Lança:
+            ErroCompilacao: "Comando não reconhecido '...'" (ex.: LIGHTSABER_DUEL, que é
+            palavra reservada mas ainda não tem regra na gramática).
+        """
         tipo, lexema = self.token_atual().tipo, self.token_atual().lexema
 
         if lexema == "FORCE_FLOW":
@@ -270,6 +739,8 @@ class ParserJedilang:
         elif lexema == "TRAINING_ROUTINE":
             return self.parse_ForStmt()
         elif tipo == "TOKEN_IDENTIFIER":
+            # Espia o token depois do identificador (sem consumir) para decidir entre
+            # chamada de função e atribuição; equivale à gramática fatorada à esquerda
             prox_lexema = ""
             if self.pos + 1 < len(self.tokens):
                 prox_lexema = self.tokens[self.pos + 1].lexema
@@ -286,10 +757,23 @@ class ParserJedilang:
             self.erro(f"Comando não reconhecido '{lexema}'")
 
     def parse_FunctionDecl(self):
+        """Regra: FunctionDecl -> COUNCIL_ORDER [TIPO] ID '(' [Parametro { ',' Parametro }] ')' Block
+
+        O tipo de retorno é opcional (ex.: COUNCIL_ORDER KYBER_CRYSTAL soma(...)).
+        Se vier, o semântico confere cada BECOME_ONE contra ele. Se não vier (None),
+        o semântico infere o tipo a partir do primeiro BECOME_ONE.
+
+        Exemplo:
+            COUNCIL_ORDER KYBER_CRYSTAL dobro(KYBER_CRYSTAL n) {
+                BECOME_ONE n * 2;
+            }
+
+        Retorna:
+            dict: {"TipoNodo": "DeclaracaoFuncao", "Nome": "dobro", "TipoRetorno": "KYBER_CRYSTAL" ou None,
+                   "Parametros": [{"Tipo", "Nome", "Linha", "Coluna"}, ...], "Bloco": [comandos],
+                   "Linha", "Coluna"}   (a posição é a do nome da função)
+        """
         self.consumir(lexema_esperado="COUNCIL_ORDER")
-        # Tipo de retorno opcional (ex.: COUNCIL_ORDER KYBER_CRYSTAL soma(...)).
-        # Se vier, o semântico confere cada BECOME_ONE contra ele. Se não vier (None),
-        # o semântico infere o tipo a partir do primeiro BECOME_ONE.
         tipo_retorno = None
         if self.token_atual().tipo == "TOKEN_TIPO_VALOR":
             tipo_retorno = self.consumir()
@@ -309,18 +793,32 @@ class ParserJedilang:
         return {"TipoNodo": "DeclaracaoFuncao", "Nome": nome_funcao, "TipoRetorno": tipo_retorno, "Parametros": parametros, "Bloco": bloco, **pos}
 
     def parse_Parametro(self):
-        # Parâmetro tipado: <TIPO> <nome>. O tipo vira o tipo do Simbolo do parâmetro no semântico,
-        # que o usa para checar os argumentos de cada chamada. O parser aceita qualquer TOKEN_TIPO_VALOR
-        # (inclusive LIGHT/DARK); quem rejeita "LIGHT flag" é o semântico (resolver_tipo).
+        """Regra: Parametro -> TIPO ID          (ex.: KYBER_CRYSTAL n)
+
+        O tipo vira o tipo do Simbolo do parâmetro no semântico, que o usa para checar os
+        argumentos de cada chamada. O parser aceita qualquer TOKEN_TIPO_VALOR (inclusive
+        LIGHT/DARK); quem rejeita "LIGHT flag" é o semântico (resolver_tipo).
+
+        Retorna:
+            dict: {"Tipo": "KYBER_CRYSTAL", "Nome": "n", "Linha", "Coluna"} (posição do nome).
+        """
         tipo_dado = self.consumir(tipo_esperado="TOKEN_TIPO_VALOR")
         pos = self.posicao()
         nome_param = self.consumir(tipo_esperado="TOKEN_IDENTIFIER")
         return {"Tipo": tipo_dado, "Nome": nome_param, **pos}
 
     def parse_UserFuncCall(self):
-        # Chamada de função do usuário: nome(arg1, arg2, ...). Usada como comando (parse_Statement)
-        # e como expressão (parse_Primary). Gera o nodo ChamadaFuncaoUsuario, que o semântico
-        # confere contra a assinatura guardada na tabela de símbolos.
+        """Regra: UserFuncCall -> ID '(' [Expr { ',' Expr }] ')'
+
+        Chamada de função do usuário: nome(arg1, arg2, ...). Usada como comando (parse_Statement,
+        que consome o ';' depois) e como expressão (parse_Primary). Gera o nodo
+        ChamadaFuncaoUsuario, que o semântico confere contra a assinatura guardada na
+        tabela de símbolos. Cada argumento é uma expressão completa, então chamadas podem
+        ser aninhadas: soma(x, soma(1, 2)).
+
+        Retorna:
+            dict: {"TipoNodo": "ChamadaFuncaoUsuario", "Nome": "soma", "Argumentos": [exprs], "Linha", "Coluna"}
+        """
         pos = self.posicao()
         nome_funcao = self.consumir(tipo_esperado="TOKEN_IDENTIFIER")
         self.consumir(lexema_esperado="(")
@@ -336,6 +834,17 @@ class ParserJedilang:
         return {"TipoNodo": "ChamadaFuncaoUsuario", "Nome": nome_funcao, "Argumentos": argumentos, **pos}
 
     def parse_VarDecl(self):
+        """Regra: VarDecl -> FORCE_FLOW ID '=' Expr ';'
+
+        Declaração com valor inicial obrigatório: o tipo da variável não é escrito, o
+        semântico o infere da expressão. Também é usada na inicialização do for.
+
+        Exemplo:  FORCE_FLOW aura = 2 + 2 * 4;
+
+        Retorna:
+            dict: {"TipoNodo": "DeclaracaoVariavel", "Variavel": "aura", "Valor": expr, "Linha", "Coluna"}
+                  (a posição é a do nome da variável)
+        """
         self.consumir(lexema_esperado="FORCE_FLOW")
         pos = self.posicao()
         identificador = self.consumir(tipo_esperado="TOKEN_IDENTIFIER")
@@ -345,6 +854,14 @@ class ParserJedilang:
         return {"TipoNodo": "DeclaracaoVariavel", "Variavel": identificador, "Valor": expr, **pos}
 
     def parse_Assignment(self):
+        """Regra: Assignment -> ID '=' Expr
+
+        Atribuição a uma variável já declarada. O ';' NÃO é consumido aqui, porque a mesma
+        regra é usada no passo do for, que termina em ')': 'i = i + 1)'.
+
+        Retorna:
+            dict: {"TipoNodo": "Atribuicao", "Variavel": "i", "Valor": expr, "Linha", "Coluna"}
+        """
         pos = self.posicao()
         identificador = self.consumir(tipo_esperado="TOKEN_IDENTIFIER")
         self.consumir(tipo_esperado="TOKEN_ASSIGN")
@@ -352,6 +869,19 @@ class ParserJedilang:
         return {"TipoNodo": "Atribuicao", "Variavel": identificador, "Valor": expr, **pos}
 
     def parse_ForStmt(self):
+        """Regra: ForStmt -> TRAINING_ROUTINE '(' VarDecl Expr ';' Assignment ')' Block
+
+        O primeiro ';' do cabeçalho é consumido pelo próprio parse_VarDecl.
+
+        Exemplo:
+            TRAINING_ROUTINE (FORCE_FLOW i = 0; i WEAKER_THAN 3; i = i + 1) {
+                TRANSMIT_HOLO(i);
+            }
+
+        Retorna:
+            dict: {"TipoNodo": "LacoFor", "Inicializacao": DeclaracaoVariavel, "Condicao": expr,
+                   "Atualizacao": Atribuicao, "Bloco": [comandos], "Linha", "Coluna"}
+        """
         pos = self.posicao()
         self.consumir(lexema_esperado="TRAINING_ROUTINE")
         self.consumir(lexema_esperado="(")
@@ -364,6 +894,20 @@ class ParserJedilang:
         return {"TipoNodo": "LacoFor", "Inicializacao": inicializacao, "Condicao": condicao, "Atualizacao": atualizacao, "Bloco": bloco, **pos}
 
     def parse_IfStmt(self):
+        """Regra: IfStmt -> TRUST_THE_FORCE '(' Expr ')' Block [FEEL_THE_DARK_SIDE Block]
+
+        O else é opcional: depois do bloco do if, basta olhar se o próximo token é
+        FEEL_THE_DARK_SIDE (decisão LL(1)). Como o else sempre exige um bloco com chaves,
+        não existe a ambiguidade do "else pendurado" do C.
+
+        Exemplo:
+            TRUST_THE_FORCE (n STRONGER_THAN 2) { TRANSMIT_HOLO(n); }
+            FEEL_THE_DARK_SIDE { TRANSMIT_HOLO(0); }
+
+        Retorna:
+            dict: {"TipoNodo": "CondicionalIf", "Condicao": expr, "BlocoIf": [comandos],
+                   "BlocoElse": [comandos] ou None, "Linha", "Coluna"}
+        """
         pos = self.posicao()
         self.consumir(lexema_esperado="TRUST_THE_FORCE")
         self.consumir(lexema_esperado="(")
@@ -377,12 +921,26 @@ class ParserJedilang:
         return {"TipoNodo": "CondicionalIf", "Condicao": condicao, "BlocoIf": bloco_if, "BlocoElse": bloco_else, **pos}
 
     def parse_Block(self):
+        """Regra: Block -> '{' StatementList '}'
+
+        Retorna:
+            list[dict]: os comandos do bloco (não existe nodo próprio para bloco).
+        """
         self.consumir(lexema_esperado="{")
         statements = self.parse_StatementList()
         self.consumir(lexema_esperado="}")
         return statements
 
     def parse_FuncCall(self):
+        """Regra: FuncCall -> TRANSMIT_HOLO '(' Expr ')' ';'
+
+        Saída na tela (a função embutida da linguagem). Recebe exatamente uma expressão.
+
+        Exemplo:  TRANSMIT_HOLO("Mestre " + nome);
+
+        Retorna:
+            dict: {"TipoNodo": "ChamadaFuncao", "Funcao": "TRANSMIT_HOLO", "Argumento": expr, "Linha", "Coluna"}
+        """
         pos = self.posicao()
         self.consumir(lexema_esperado="TRANSMIT_HOLO")
         self.consumir(lexema_esperado="(")
@@ -392,6 +950,17 @@ class ParserJedilang:
         return {"TipoNodo": "ChamadaFuncao", "Funcao": "TRANSMIT_HOLO", "Argumento": expr, **pos}
 
     def parse_ReturnStmt(self):
+        """Regra: ReturnStmt -> BECOME_ONE Expr ';'
+
+        A expressão é obrigatória ('BECOME_ONE;' sozinho é erro sintático): uma função
+        sem valor de retorno simplesmente termina. Se o BECOME_ONE está dentro de uma
+        função é algo que o parser não confere; isso é papel do semântico.
+
+        Exemplo:  BECOME_ONE n * fatorial(n - 1);
+
+        Retorna:
+            dict: {"TipoNodo": "Retorno", "Valor": expr, "Linha", "Coluna"}
+        """
         pos = self.posicao()
         self.consumir(lexema_esperado="BECOME_ONE")
         expr = self.parse_Expr()
@@ -399,7 +968,21 @@ class ParserJedilang:
         return {"TipoNodo": "Retorno", "Valor": expr, **pos}
 
     def parse_Expr(self):
+        """Regra: Expr -> RelExpr { (ALLIANCE | DIVIDED | AND | OR) RelExpr }
+
+        Nível de MENOR precedência. ALLIANCE (and) e DIVIDED (or) têm a MESMA precedência
+        e associam à esquerda: 'a DIVIDED b ALLIANCE c' vira '(a or b) and c'
+        (diferente de C/Python, em que 'and' prende mais que 'or').
+
+        Exemplo:  base STRONGER_THAN 5 ALLIANCE nome EQUALS_THE_BALANCE "Yoda"
+                  -> OperacaoLogica(ALLIANCE, (base > 5), (nome == "Yoda"))
+
+        Retorna:
+            dict: o nodo da expressão (OperacaoLogica, ou o que veio de parse_RelExpr se não houver operador).
+        """
         nodo = self.parse_RelExpr()
+        # Laço em vez de recursão à esquerda: cada volta pendura o nodo anterior à esquerda
+        # do novo operador, o que dá associatividade à esquerda
         while self.token_atual().lexema in ["ALLIANCE", "DIVIDED", "AND", "OR"]:
             pos = self.posicao()
             op = self.consumir()
@@ -408,6 +991,15 @@ class ParserJedilang:
         return nodo
 
     def parse_RelExpr(self):
+        """Regra: RelExpr -> MathExpr { (STRONGER_THAN | WEAKER_THAN | EQUALS_THE_BALANCE | DISCORD) MathExpr }
+
+        Comparações: > < == !=. Ficam abaixo das contas, então 'aura STRONGER_THAN 10 + 1'
+        compara aura com 11.
+
+        Retorna:
+            dict: OperacaoRelacional {"Operador", "Esquerda", "Direita", "Linha", "Coluna"}
+                  (posição do operador), ou o nodo de parse_MathExpr.
+        """
         nodo = self.parse_MathExpr()
         while self.token_atual().lexema in ["STRONGER_THAN", "WEAKER_THAN", "EQUALS_THE_BALANCE", "DISCORD"]:
             pos = self.posicao()
@@ -417,6 +1009,13 @@ class ParserJedilang:
         return nodo
 
     def parse_MathExpr(self):
+        """Regra: MathExpr -> Term { ('+' | '-') Term }
+
+        Soma e subtração, associativas à esquerda: a - b - c = (a - b) - c.
+
+        Retorna:
+            dict: OperacaoMatematica com Operador "+" ou "-", ou o nodo de parse_Term.
+        """
         nodo = self.parse_Term()
         while self.token_atual().lexema in ["+", "-"]:
             pos = self.posicao()
@@ -426,6 +1025,14 @@ class ParserJedilang:
         return nodo
 
     def parse_Term(self):
+        """Regra: Term -> Primary { ('*' | '/') Primary }
+
+        Multiplicação e divisão: precedência maior que + e -.
+        Exemplo: 2 + 2 * 4 -> o '2 * 4' é montado aqui primeiro, e o '+' depois, em parse_MathExpr.
+
+        Retorna:
+            dict: OperacaoMatematica com Operador "*" ou "/", ou o nodo de parse_Primary.
+        """
         nodo = self.parse_Primary()
         while self.token_atual().lexema in ["*", "/"]:
             pos = self.posicao()
@@ -435,6 +1042,19 @@ class ParserJedilang:
         return nodo
 
     def parse_Primary(self):
+        """Regra: Primary -> UserFuncCall | ID | INT | FLOAT | STRING | TIPO_VALOR | '(' Expr ')'
+
+        O nível mais alto de precedência: os "átomos" de uma expressão. Os parênteses
+        recomeçam do nível mais baixo (parse_Expr), por isso '(a + b) * c' soma primeiro.
+        Parênteses não geram nodo: a própria forma da árvore já registra o agrupamento.
+
+        Retorna:
+            dict: ChamadaFuncaoUsuario, a expressão interna dos parênteses ou
+                  {"TipoNodo": "LiteralOuVariavel", "Tipo": tipo do token, "Valor": lexema, "Linha", "Coluna"}.
+
+        Lança:
+            ErroCompilacao: "Esperava expressão, encontrou '...'" (ex.: 'FORCE_FLOW b = ;').
+        """
         token = self.token_atual()
         # Chamada de função dentro de expressão (ex.: FORCE_FLOW x = dobro(2) + 1;).
         # Olha um token à frente (LL(1)): identificador seguido de '(' é chamada, senão é variável.
@@ -453,7 +1073,9 @@ class ParserJedilang:
             self.erro(f"Esperava expressão, encontrou '{self.descrever(token)}'")
 
 
+# =============================================================================
 # --- 3. ANALISADOR SEMÂNTICO (Tabela de Símbolos + Visitor) ---
+# =============================================================================
 #
 # Fase que verifica se o programa FAZ SENTIDO, não só se está bem escrito.
 # O sintático garante que "FORCE_FLOW x = nome * 2;" segue a gramática; o semântico descobre
@@ -469,6 +1091,37 @@ class ParserJedilang:
 #
 # Só roda se o léxico e o sintático terminarem sem erros (ver o main), porque uma AST
 # incompleta geraria erros semânticos falsos.
+#
+# Entrada : a AST do parser + o RelatorioDiagnosticos.
+# Saída   : a mesma AST, DECORADA ("TipoInferido" em cada expressão, "Coercoes" onde um
+#           int vira float, "Assinatura" em cada função) e a TabelaSimbolos preenchida.
+#
+# O que é verificado:
+#   - declarações: nome não declarado, declaração duplicada no mesmo escopo, parâmetro
+#     repetido, função fora do escopo global, nome de função usado como variável e vice-versa;
+#   - tipos: operandos de + - * /, comparações, operadores lógicos, condições de if/for
+#     (precisam ser DESTINY), atribuições, argumentos e retornos; divisão por zero literal;
+#   - funções: quantidade e tipo dos argumentos, BECOME_ONE fora de função, "nem todos os
+#     caminhos retornam", função THE_VOID usada como valor;
+#   - avisos (não bloqueiam): variável/parâmetro nunca lido, shadowing, código inalcançável,
+#     chamada recursiva com retorno ainda desconhecido.
+#
+# Decisões de projeto:
+#   - PADRÃO VISITOR: um método visitar_<TipoNodo> por construção (sem um if/elif gigante).
+#     O GeradorTAC herda o mesmo despacho.
+#   - PILHA DE ESCOPOS: cada função, bloco de if/else e for empilha uma tabela hash nova;
+#     a busca de um nome desce do topo até o global. Permite shadowing e faz as variáveis
+#     de um bloco sumirem quando ele termina.
+#   - TIPO "erro": dado a expressões que já tiveram problema; é compatível com tudo, então
+#     um erro não gera outros "em cascata". Nomes não declarados entram na tabela como
+#     símbolos IMPLÍCITOS (tipo erro), para o mesmo erro não se repetir a cada uso.
+#   - PASSADA ÚNICA: o programa é analisado de cima para baixo, uma vez só. Por isso uma
+#     função precisa ser declarada antes de ser chamada; ela é registrada ANTES do próprio
+#     corpo, o que permite recursão.
+#   - INFERÊNCIA: o tipo de uma variável vem do valor inicial; o retorno de uma função sem
+#     tipo declarado vem do primeiro BECOME_ONE (int e float misturados alargam para float).
+#   - COERÇÃO: só int -> float (alargamento). Ela é ANOTADA na AST ("Coercoes"), e o
+#     gerador de TAC transforma essa anotação em instruções int2float.
 
 # Palavras de tipo da linguagem -> tipo interno usado pelo analisador.
 # Internamente usamos nomes curtos (int, float...) para simplificar as regras de tipo.
@@ -490,22 +1143,58 @@ OPERADORES_SIMBOLO = {
 }
 
 def nome_tipo(tipo):
-    # "int" -> "KYBER_CRYSTAL (int)": mostra o nome da linguagem e o equivalente conhecido
+    """Formata um tipo interno para mensagens: mostra o nome da linguagem e o equivalente conhecido.
+
+    Parâmetros:
+        tipo (str): tipo interno ("int", "float", "string", "bool", "void" ou "erro").
+
+    Retorna:
+        str: ex.: "int" -> "KYBER_CRYSTAL (int)". Tipos sem nome na linguagem ("erro")
+        voltam sem mudança.
+    """
     if tipo in NOMES_JEDI:
         return f"{NOMES_JEDI[tipo]} ({tipo})"
     return tipo
 
 def nome_operador(op):
-    # "STRONGER_THAN" -> "'STRONGER_THAN' (>)"
+    """Formata um operador para mensagens, com o símbolo equivalente quando houver.
+
+    Parâmetros:
+        op (str): o operador como escrito no código, ex.: "STRONGER_THAN" ou "+".
+
+    Retorna:
+        str: ex.: "STRONGER_THAN" -> "'STRONGER_THAN' (>)";  "+" -> "'+'".
+    """
     simbolo = OPERADORES_SIMBOLO.get(op)
     return f"'{op}' ({simbolo})" if simbolo else f"'{op}'"
 
 
 class Simbolo:
-    # Uma entrada da tabela de símbolos: tudo o que o compilador sabe sobre um nome declarado.
-    # Variáveis e parâmetros usam 'tipo'. Funções usam 'parametros' e 'tipo_retorno'
-    # (o campo 'tipo' delas vale apenas "funcao").
+    """Uma entrada da tabela de símbolos: tudo o que o compilador sabe sobre um nome declarado.
+
+    Variáveis e parâmetros usam 'tipo'. Funções usam 'parametros' e 'tipo_retorno'
+    (o campo 'tipo' delas vale apenas "funcao").
+
+    Atributos principais (detalhados ao lado de cada um no __init__):
+        nome, categoria ("variavel" | "parametro" | "funcao"), tipo, escopo, nivel,
+        linha, coluna, parametros, tipo_retorno, retorno_declarado, usado, implicito.
+
+    Exemplo: 'COUNCIL_ORDER BALANCE media(BALANCE a, BALANCE b) {...}' vira
+        Simbolo("media", "funcao", "funcao", ..., parametros=[Simbolo a, Simbolo b], tipo_retorno="float")
+    """
+
     def __init__(self, nome, categoria, tipo, linha, coluna, parametros=None, tipo_retorno=None, implicito=False):
+        """Cria o símbolo (o escopo e o nível são preenchidos depois, por TabelaSimbolos.declarar).
+
+        Parâmetros:
+            nome (str): o identificador, ex.: "aura".
+            categoria (str): "variavel", "parametro" ou "funcao".
+            tipo (str): tipo interno ("int", "float"...); para funções, "funcao".
+            linha, coluna (int): onde o nome foi declarado.
+            parametros (list[Simbolo] | None): só para funções; None = função implícita (desconhecida).
+            tipo_retorno (str | None): só para funções; None = não declarado (será inferido).
+            implicito (bool): True se o símbolo foi criado pela recuperação de erro.
+        """
         self.nome = nome
         self.categoria = categoria          # "variavel", "parametro" ou "funcao"
         self.tipo = tipo                    # tipo interno: int, float, string, bool, void, erro (ou "funcao")
@@ -520,8 +1209,12 @@ class Simbolo:
         self.implicito = implicito          # criado pela recuperação de erro (nome não declarado)
 
     def descrever_tipo(self):
-        # Texto do tipo para mensagens e para a tabela impressa.
-        # Variável: "KYBER_CRYSTAL (int)". Função: "(KYBER_CRYSTAL (int), ...) -> BALANCE (float)".
+        """Retorna (str) o texto do tipo, para mensagens e para a tabela impressa.
+
+        Variável/parâmetro: "KYBER_CRYSTAL (int)".
+        Função: "(KYBER_CRYSTAL (int), ...) -> BALANCE (float)"; "(?) -> ?" se for implícita.
+        Este texto também é gravado na AST como "Assinatura" da função.
+        """
         if self.categoria != "funcao":
             return nome_tipo(self.tipo)
         if self.parametros is None:
@@ -531,48 +1224,97 @@ class Simbolo:
 
 
 class Escopo:
-    # Uma "camada" de declarações: o global, o corpo de uma função, um bloco if/else, um for...
-    # 'nivel' é a profundidade (0 = global, 1 = dentro de função/bloco, 2 = bloco dentro dele...).
+    """Uma "camada" de declarações: o global, o corpo de uma função, um bloco if/else, um for...
+
+    Atributos:
+        nome (str): rótulo para mensagens e para a tabela impressa, ex.: "global",
+            "funcao saudar", "bloco if (linha 24)".
+        nivel (int): profundidade (0 = global, 1 = dentro de função/bloco, 2 = bloco dentro dele...).
+        simbolos (dict[str, Simbolo]): a tabela hash deste escopo (nome -> Simbolo).
+    """
+
     def __init__(self, nome, nivel):
+        """Cria um escopo vazio.
+
+        Parâmetros:
+            nome (str): rótulo do escopo.
+            nivel (int): profundidade na pilha de escopos.
+        """
         self.nome = nome
         self.nivel = nivel
         self.simbolos = {}  # tabela hash: nome -> Simbolo
 
 
 class TabelaSimbolos:
-    # Pilha de tabelas hash: o topo é o escopo mais interno; a busca desce até o global.
-    #
-    # Exemplo, dentro de um if que está dentro da função 'saudar':
-    #     pilha = [global, funcao saudar, bloco if]   <- topo
-    # buscar("x") procura primeiro no 'bloco if', depois em 'funcao saudar' e por último no 'global'.
-    # Ao sair do if, o escopo é desempilhado e as variáveis dele deixam de ser visíveis.
+    """Tabela de símbolos com escopos aninhados: uma PILHA de tabelas hash.
+
+    O topo é o escopo mais interno; a busca desce até o global.
+
+    Exemplo, dentro de um if que está dentro da função 'saudar':
+        pilha = [global, funcao saudar, bloco if]   <- topo
+    buscar("x") procura primeiro no 'bloco if', depois em 'funcao saudar' e por último no 'global'.
+    Ao sair do if, o escopo é desempilhado e as variáveis dele deixam de ser visíveis.
+
+    Por que hash + pilha: inserir e buscar num escopo custam O(1) em média; entrar e sair
+    de um bloco é só empilhar/desempilhar, sem precisar apagar nomes um por um.
+
+    Atributos:
+        pilha (list[Escopo]): escopos visíveis agora; pilha[0] é sempre o global.
+        historico (list[Escopo]): todos os escopos já criados, na ordem (para imprimir no final
+            e para o GeradorTAC saber quais nomes o usuário usou).
+    """
+
     def __init__(self):
+        """Cria a tabela já com o escopo "global" (nível 0) empilhado."""
         self.pilha = []
         self.historico = []  # todos os escopos já criados, na ordem (para imprimir no final)
         self.entrar_escopo("global")
 
     @property
     def escopo_atual(self):
+        """Escopo (Escopo) do topo da pilha: onde as novas declarações entram."""
         return self.pilha[-1]
 
     @property
     def escopo_global(self):
+        """Escopo (Escopo) global, o fundo da pilha (onde ficam as funções)."""
         return self.pilha[0]
 
     def entrar_escopo(self, nome):
-        # Empilha um escopo novo; o nível é a altura atual da pilha
+        """Empilha um escopo novo; o nível é a altura atual da pilha.
+
+        Parâmetros:
+            nome (str): rótulo do escopo, ex.: "funcao dobro".
+
+        Retorna:
+            Escopo: o escopo criado.
+        """
         escopo = Escopo(nome, len(self.pilha))
         self.pilha.append(escopo)
         self.historico.append(escopo)
         return escopo
 
     def sair_escopo(self):
-        # Desempilha e devolve o escopo (o analisador usa isso para avisar sobre variáveis não lidas)
+        """Desempilha e devolve o escopo (Escopo) do topo.
+
+        O analisador usa o escopo devolvido para avisar sobre variáveis não lidas. O escopo
+        continua no 'historico', então ainda aparece na tabela impressa no final.
+        """
         return self.pilha.pop()
 
     def declarar(self, simbolo, escopo=None):
-        # Retorna o símbolo conflitante se o nome já existe NESTE escopo; senão insere e retorna None.
-        # Só olha o escopo indicado: o mesmo nome num escopo externo NÃO é conflito (é shadowing).
+        """Insere um símbolo num escopo, se o nome ainda não existir NELE.
+
+        Só olha o escopo indicado: o mesmo nome num escopo externo NÃO é conflito (é shadowing).
+
+        Parâmetros:
+            simbolo (Simbolo): o símbolo a inserir (seus campos escopo/nivel são preenchidos aqui).
+            escopo (Escopo | None): onde inserir; None = escopo atual (topo da pilha).
+
+        Retorna:
+            Simbolo | None: o símbolo conflitante se o nome já existe neste escopo
+            (declaração duplicada); None se a inserção deu certo.
+        """
         escopo = escopo or self.escopo_atual
         existente = escopo.simbolos.get(simbolo.nome)
         # Um símbolo implícito (criado na recuperação de erro) pode ser substituído pela declaração real
@@ -583,21 +1325,39 @@ class TabelaSimbolos:
         return None
 
     def buscar(self, nome):
-        # Resolução de nomes: do escopo mais interno para o mais externo; vence o primeiro encontrado
+        """Resolução de nomes: do escopo mais interno para o mais externo; vence o primeiro encontrado.
+
+        Parâmetros:
+            nome (str): identificador usado no código.
+
+        Retorna:
+            Simbolo | None: o símbolo visível com esse nome, ou None se não foi declarado.
+        """
         for escopo in reversed(self.pilha):
             if nome in escopo.simbolos:
                 return escopo.simbolos[nome]
         return None
 
     def buscar_em_escopos_externos(self, nome):
-        # Usado para detectar shadowing (mesmo nome em um escopo mais externo)
+        """Procura o nome em todos os escopos, MENOS o atual. Usado para detectar shadowing.
+
+        Parâmetros:
+            nome (str): identificador que está sendo declarado.
+
+        Retorna:
+            Simbolo | None: o símbolo de fora que seria ocultado, ou None.
+        """
         for escopo in reversed(self.pilha[:-1]):
             if nome in escopo.simbolos:
                 return escopo.simbolos[nome]
         return None
 
     def imprimir(self):
-        # Imprime TODOS os escopos já criados (inclusive os desempilhados), recuados pelo nível
+        """Imprime TODOS os escopos já criados (inclusive os desempilhados), recuados pelo nível.
+
+        Cada linha mostra: nome, categoria, tipo, posição da declaração e, se for o caso,
+        a marca de símbolo implícito.
+        """
         print("\n--- Tabela de Símbolos ---")
         for escopo in self.historico:
             recuo = "    " * escopo.nivel
@@ -610,58 +1370,139 @@ class TabelaSimbolos:
 
 
 class VisitanteAST:
-    # Padrão Visitor: cada nodo é despachado para o método visitar_<TipoNodo>.
-    # Ex.: um nodo {"TipoNodo": "CondicionalIf", ...} chama self.visitar_CondicionalIf(nodo).
-    # Assim, a lógica de cada construção fica num método próprio, sem um if/elif gigante,
-    # e outra fase (ex.: um gerador de código) poderia herdar desta classe e reaproveitar o despacho.
+    """Base do padrão Visitor: cada nodo é despachado para o método visitar_<TipoNodo>.
+
+    Ex.: um nodo {"TipoNodo": "CondicionalIf", ...} chama self.visitar_CondicionalIf(nodo).
+    Assim, a lógica de cada construção fica num método próprio, sem um if/elif gigante,
+    e outra fase pode herdar desta classe e reaproveitar o despacho. É o que acontece:
+    AnalisadorSemantico e GeradorTAC herdam daqui.
+
+    Como a AST é feita de dicts (e não de classes com accept()), o despacho usa o nome
+    guardado em "TipoNodo" e getattr para achar o método.
+    """
+
     def visitar(self, nodo):
+        """Chama o método visitar_<TipoNodo> correspondente ao nodo e devolve o que ele retornar.
+
+        Parâmetros:
+            nodo (dict): qualquer nodo da AST (precisa ter a chave "TipoNodo").
+
+        Retorna:
+            o retorno do método específico (no semântico: o tipo da expressão ou None;
+            no TAC: o operando com o resultado ou None).
+        """
         metodo = getattr(self, f"visitar_{nodo['TipoNodo']}", self.visitar_generico)
         return metodo(nodo)
 
     def visitar_generico(self, nodo):
+        """Chamado quando não existe visitar_<TipoNodo>: sinaliza um nodo sem tratamento.
+
+        Parâmetros:
+            nodo (dict): o nodo sem visitante.
+
+        Lança:
+            NotImplementedError: sempre (indica um esquecimento no compilador, não no programa JediLang).
+        """
         raise NotImplementedError(f"Nenhum visitante para o nodo '{nodo['TipoNodo']}'")
 
 
 class AnalisadorSemantico(VisitanteAST):
-    # Comandos retornam None; expressões retornam seu tipo e são anotadas com "TipoInferido".
-    # Também pode anotar "Coercoes" (conversões int -> float), e as funções ganham "Assinatura".
+    """Fase 3: percorre a AST com o padrão Visitor, verificando declarações, escopos e tipos.
+
+    Comandos retornam None; expressões retornam seu tipo e são anotadas com "TipoInferido".
+    Também pode anotar "Coercoes" (conversões int -> float), e as funções ganham "Assinatura".
+
+    Atributos:
+        diagnosticos (RelatorioDiagnosticos): onde erros e avisos semânticos são registrados.
+        tabela (TabelaSimbolos): a tabela de símbolos com a pilha de escopos.
+        funcoes_ativas (list[Simbolo]): pilha das funções cujo corpo está sendo analisado.
+            Vazia = estamos no código global (BECOME_ONE aqui é erro).
+
+    Uso:
+        tabela = AnalisadorSemantico(diagnosticos).analisar(ast)   # 'ast' sai decorada
+    """
+
     def __init__(self, diagnosticos):
+        """Cria o analisador com uma tabela de símbolos nova (só com o escopo global).
+
+        Parâmetros:
+            diagnosticos (RelatorioDiagnosticos): relatório compartilhado com as outras fases.
+        """
         self.diagnosticos = diagnosticos
         self.tabela = TabelaSimbolos()
         self.funcoes_ativas = []  # pilha de funções sendo analisadas (para validar BECOME_ONE)
 
     def analisar(self, ast):
-        # Ponto de entrada: visita a AST inteira (decorando-a) e devolve a tabela para impressão
+        """Ponto de entrada: visita a AST inteira (decorando-a) e devolve a tabela para impressão.
+
+        Parâmetros:
+            ast (dict): o nodo Programa produzido pelo parser (é modificado no lugar).
+
+        Retorna:
+            TabelaSimbolos: a tabela com todos os escopos criados durante a análise.
+        """
         self.visitar(ast)
         return self.tabela
 
     # --- Utilitários: mensagens, escopos e declarações ---
 
     def erro(self, mensagem, nodo):
-        # A posição vem do próprio nodo (Linha/Coluna gravadas pelo parser)
+        """Registra um ERRO semântico na posição do nodo.
+
+        Parâmetros:
+            mensagem (str): descrição do erro.
+            nodo (dict): nodo da AST (ou qualquer dict com "Linha" e "Coluna"); a posição
+                vem dele, gravada pelo parser.
+        """
         self.diagnosticos.erro("Semântico", mensagem, nodo.get("Linha"), nodo.get("Coluna"))
 
     def aviso(self, mensagem, nodo):
+        """Registra um AVISO semântico na posição do nodo (mesmos parâmetros de erro())."""
         self.diagnosticos.aviso("Semântico", mensagem, nodo.get("Linha"), nodo.get("Coluna"))
 
     def entrar_escopo(self, nome):
+        """Abre um escopo novo na tabela de símbolos.
+
+        Parâmetros:
+            nome (str): rótulo do escopo, ex.: "bloco if (linha 13)".
+        """
         self.tabela.entrar_escopo(nome)
 
     def sair_escopo(self):
-        # Ao fechar um escopo, ninguém mais pode ler as variáveis dele: hora de avisar sobre as não usadas
+        """Fecha o escopo atual e avisa sobre as variáveis dele que nunca foram lidas.
+
+        Ao fechar um escopo, ninguém mais pode ler as variáveis dele: é a hora certa de avisar.
+        """
         self.avisar_nao_usados(self.tabela.sair_escopo())
 
     def avisar_nao_usados(self, escopo):
-        # AVISO (não erro) para variáveis/parâmetros declarados cujo valor nunca foi lido.
-        # Funções não entram, nem símbolos implícitos (esses já geraram erro de "não declarada").
+        """Gera AVISO (não erro) para variáveis/parâmetros declarados cujo valor nunca foi lido.
+
+        Funções não entram, nem símbolos implícitos (esses já geraram erro de "não declarada").
+
+        Parâmetros:
+            escopo (Escopo): o escopo que acabou de ser fechado (ou o global, no final).
+
+        Exemplo:  FORCE_FLOW y = x + 1;   (y nunca aparece depois)
+                  -> AVISO "O valor de 'y' (variável) nunca é lido."
+        """
         for s in escopo.simbolos.values():
             if s.categoria in ("variavel", "parametro") and not s.usado and not s.implicito:
                 self.aviso(f"O valor de '{s.nome}' ({ROTULOS[s.categoria]}) nunca é lido.", {"Linha": s.linha, "Coluna": s.coluna})
 
     def declarar(self, simbolo):
-        # Insere o símbolo no escopo atual e reporta dois casos:
-        #   - ERRO: o nome já existe NESTE escopo (declaração duplicada, inclusive parâmetro repetido);
-        #   - AVISO: o nome existe num escopo EXTERNO (shadowing: a declaração nova esconde a antiga).
+        """Insere o símbolo no escopo atual e reporta dois casos.
+
+        - ERRO: o nome já existe NESTE escopo (declaração duplicada, inclusive parâmetro repetido);
+        - AVISO: o nome existe num escopo EXTERNO (shadowing: a declaração nova esconde a antiga).
+
+        Parâmetros:
+            simbolo (Simbolo): variável, parâmetro ou função a declarar.
+
+        Exemplos:
+            FORCE_FLOW vidas = 3;  FORCE_FLOW vidas = 5;     -> ERRO: declaração duplicada
+            FORCE_FLOW base = 10;  TRUST_THE_FORCE (...) { FORCE_FLOW base = 99; }   -> AVISO: shadowing
+        """
         pos = {"Linha": simbolo.linha, "Coluna": simbolo.coluna}
         sombra = self.tabela.buscar_em_escopos_externos(simbolo.nome)  # busca antes de inserir
         conflito = self.tabela.declarar(simbolo)
@@ -673,9 +1514,16 @@ class AnalisadorSemantico(VisitanteAST):
                        f"'{sombra.escopo}' (linha {sombra.linha}, coluna {sombra.coluna}).", pos)
 
     def declarar_implicito(self, nome, categoria, nodo):
-        # Recuperação: registra o nome com tipo 'erro' para não repetir a mesma mensagem a cada uso.
-        # Ex.: 'TRANSMIT_HOLO(poder);' gera "não declarada"; no 'TRANSMIT_HOLO(poder + 1);' seguinte,
-        # 'poder' já está na tabela (implícito, tipo erro) e nada mais é reportado.
+        """Recuperação: registra um nome NÃO declarado com tipo 'erro', para não repetir a mesma mensagem a cada uso.
+
+        Ex.: 'TRANSMIT_HOLO(poder);' gera "não declarada"; no 'TRANSMIT_HOLO(poder + 1);' seguinte,
+        'poder' já está na tabela (implícito, tipo erro) e nada mais é reportado.
+
+        Parâmetros:
+            nome (str): o identificador que não foi encontrado.
+            categoria (str): "variavel" ou "funcao" (conforme o uso que gerou o erro).
+            nodo (dict): nodo onde o nome foi usado (dá a posição para a tabela impressa).
+        """
         simbolo = Simbolo(nome, categoria, TIPO_ERRO, nodo["Linha"], nodo["Coluna"], implicito=True)
         simbolo.usado = True  # não gera o aviso "nunca é lido"
         # Funções vivem no escopo global; variáveis implícitas ficam no escopo atual
@@ -683,8 +1531,21 @@ class AnalisadorSemantico(VisitanteAST):
         self.tabela.declarar(simbolo, escopo)
 
     def resolver_tipo(self, lexema, nodo, permitir_void):
-        # Converte a palavra de tipo escrita no código (parâmetro ou retorno) para o tipo interno.
-        # Rejeita valores usados como tipo (LIGHT/DARK) e THE_VOID em parâmetros.
+        """Converte a palavra de tipo escrita no código (parâmetro ou retorno) para o tipo interno.
+
+        Rejeita valores usados como tipo (LIGHT/DARK) e THE_VOID em parâmetros.
+
+        Parâmetros:
+            lexema (str): a palavra escrita, ex.: "KYBER_CRYSTAL" ou "LIGHT".
+            nodo (dict): onde reportar o erro (a função ou o parâmetro).
+            permitir_void (bool): True para tipo de retorno; False para parâmetros.
+
+        Retorna:
+            str: o tipo interno ("int", "float"...), ou "erro" se a palavra não é um tipo válido.
+
+        Exemplo:  COUNCIL_ORDER PROPHECY titulo(LIGHT flag)
+                  -> ERRO "'LIGHT' é um valor, não um tipo..."
+        """
         tipo = TIPOS_DA_LINGUAGEM.get(lexema)
         if tipo is None:
             self.erro(f"'{lexema}' é um valor, não um tipo. Use KYBER_CRYSTAL, BALANCE, PROPHECY ou DESTINY.", nodo)
@@ -695,12 +1556,29 @@ class AnalisadorSemantico(VisitanteAST):
         return tipo
 
     def verificar_compatibilidade(self, tipo_destino, tipo_origem, contexto, nodo_erro, nodo_anotar, chave):
-        # Regras de atribuição: tipos iguais, ou coerção implícita int -> float.
-        # É a mesma regra para os três lugares onde um valor "entra" num lugar tipado:
-        #   - atribuição (x = valor), - argumento de função (param <- arg), - retorno (BECOME_ONE valor).
-        # int -> float é ALARGAMENTO (não perde informação): permitido e anotado em "Coercoes".
-        # float -> int é ESTREITAMENTO (perderia a parte decimal): proibido.
-        # 'contexto' entra na mensagem ("ao atribuir à variável 'x'"); 'nodo_erro' é onde o ^ vai apontar.
+        """Regras de atribuição: tipos iguais, ou coerção implícita int -> float.
+
+        É a mesma regra para os três lugares onde um valor "entra" num lugar tipado:
+          - atribuição (x = valor), - argumento de função (param <- arg), - retorno (BECOME_ONE valor).
+        int -> float é ALARGAMENTO (não perde informação): permitido e anotado em "Coercoes".
+        float -> int é ESTREITAMENTO (perderia a parte decimal): proibido.
+        Se qualquer lado for "erro", aceita em silêncio (o erro original já foi reportado).
+
+        Parâmetros:
+            tipo_destino (str): tipo do lugar que recebe (variável, parâmetro ou retorno da função).
+            tipo_origem (str): tipo do valor que chega.
+            contexto (str): trecho da mensagem, ex.: "ao atribuir à variável 'x'".
+            nodo_erro (dict): onde o '^' vai apontar (o valor).
+            nodo_anotar (dict): nodo que recebe a anotação "Coercoes" (o comando ou a chamada).
+            chave (str): chave dentro de "Coercoes", ex.: "Valor" ou "Argumento 1".
+
+        Retorna:
+            bool: True se compatível; False se incompatível (o erro já foi registrado).
+
+        Exemplos:
+            vidas = 2.5;          (vidas é KYBER_CRYSTAL) -> ERRO: BALANCE -> KYBER_CRYSTAL
+            total = base;         (total BALANCE, base KYBER_CRYSTAL) -> ok, "Coercoes": {"Valor": "int -> float"}
+        """
         if TIPO_ERRO in (tipo_destino, tipo_origem) or tipo_destino == tipo_origem:
             return True
         if tipo_destino == "float" and tipo_origem == "int":
@@ -713,18 +1591,35 @@ class AnalisadorSemantico(VisitanteAST):
         return False
 
     def anotar_coercoes(self, nodo, tipo_esq, tipo_dir):
-        # Numa operação que resulta em float, marca na AST qual operando int precisa virar float.
-        # Ex.: base * taxa (int * float) -> "Coercoes": {"Esquerda": "int -> float"}
+        """Numa operação que resulta em float, marca na AST qual operando int precisa virar float.
+
+        Ex.: base * taxa (int * float) -> "Coercoes": {"Esquerda": "int -> float"}
+        Na divisão, os DOIS lados int são marcados, porque '/' é sempre divisão real.
+
+        Parâmetros:
+            nodo (dict): o nodo da operação binária (recebe a chave "Coercoes").
+            tipo_esq (str): tipo do operando da esquerda.
+            tipo_dir (str): tipo do operando da direita.
+        """
         for lado, tipo in (("Esquerda", tipo_esq), ("Direita", tipo_dir)):
             if tipo == "int":
                 nodo.setdefault("Coercoes", {})[lado] = "int -> float"
 
     def sempre_retorna(self, comandos):
-        # True se todo caminho pelos comandos termina em BECOME_ONE.
-        # Um bloco "sempre retorna" se tiver um BECOME_ONE direto, ou um if COM else em que os dois
-        # lados sempre retornam. Um if sem else não garante nada (a condição pode ser falsa), e um
-        # for também não (pode rodar zero vezes). Usado para "nem todos os caminhos retornam"
-        # e para "código inalcançável".
+        """Retorna (bool) True se todo caminho pelos comandos termina em BECOME_ONE.
+
+        Um bloco "sempre retorna" se tiver um BECOME_ONE direto, ou um if COM else em que os dois
+        lados sempre retornam. Um if sem else não garante nada (a condição pode ser falsa), e um
+        for também não (pode rodar zero vezes). Usado para "nem todos os caminhos retornam"
+        e para "código inalcançável". É uma análise conservadora: não avalia condições.
+
+        Parâmetros:
+            comandos (list[dict]): lista de comandos de um bloco.
+
+        Exemplo:
+            TRUST_THE_FORCE (n WEAKER_THAN 2) { BECOME_ONE 1; }
+            BECOME_ONE n * fatorial(n - 1);          -> True (o último comando retorna)
+        """
         for comando in comandos:
             if comando["TipoNodo"] == "Retorno":
                 return True
@@ -734,21 +1629,35 @@ class AnalisadorSemantico(VisitanteAST):
         return False
 
     def visitar_bloco(self, comandos):
-        # Visita uma lista de comandos em ordem. Se um comando garantidamente retorna, o que vem
-        # depois nunca executa: avisa "código inalcançável" (uma vez por bloco), mas continua
-        # analisando esses comandos, para que erros dentro deles também apareçam.
+        """Visita uma lista de comandos em ordem, detectando código inalcançável.
+
+        Se um comando garantidamente retorna, o que vem depois nunca executa: avisa
+        "código inalcançável" (uma vez por bloco), mas continua analisando esses comandos,
+        para que erros dentro deles também apareçam. Não abre escopo: quem chama decide.
+
+        Parâmetros:
+            comandos (list[dict]): os comandos do bloco.
+        """
         retornou, avisado = False, False
         for comando in comandos:
             if retornou and not avisado:
                 self.aviso("Código inalcançável: este comando vem depois de um BECOME_ONE.", comando)
                 avisado = True  # avisa só uma vez por bloco
             self.visitar(comando)
+            # Só dentro de função: no global, BECOME_ONE já é erro e não deve gerar também
+            # o aviso de código inalcançável
             if self.funcoes_ativas and self.sempre_retorna([comando]):
                 retornou = True
 
     def verificar_condicao(self, expr, comando):
-        # Condições de TRUST_THE_FORCE e TRAINING_ROUTINE precisam ser DESTINY (bool).
-        # Não há conversão "número vira verdadeiro" como em C: TRUST_THE_FORCE (vidas) é erro.
+        """Confere que a condição de TRUST_THE_FORCE ou TRAINING_ROUTINE é DESTINY (bool).
+
+        Não há conversão "número vira verdadeiro" como em C: TRUST_THE_FORCE (vidas) é erro.
+
+        Parâmetros:
+            expr (dict): a expressão da condição.
+            comando (str): "TRUST_THE_FORCE" ou "TRAINING_ROUTINE" (entra na mensagem).
+        """
         tipo = self.visitar(expr)
         if tipo not in ("bool", TIPO_ERRO):
             self.erro(f"A condição de {comando} deve ser {nome_tipo('bool')}, ou seja, LIGHT ou DARK, mas é {nome_tipo(tipo)}.", expr)
@@ -756,14 +1665,34 @@ class AnalisadorSemantico(VisitanteAST):
     # --- Comandos ---
 
     def visitar_Programa(self, nodo):
-        # Raiz da AST: analisa o corpo no escopo global. O global nunca é desempilhado,
-        # então os avisos de "nunca é lido" dele são feitos aqui, no final.
+        """Raiz da AST: analisa o corpo no escopo global.
+
+        O global nunca é desempilhado, então os avisos de "nunca é lido" dele são feitos
+        aqui, no final.
+
+        Parâmetros:
+            nodo (dict): {"TipoNodo": "Programa", "Corpo": [...]}
+        """
         self.visitar_bloco(nodo["Corpo"])
         self.avisar_nao_usados(self.tabela.escopo_global)
 
     def visitar_DeclaracaoVariavel(self, nodo):
-        # FORCE_FLOW x = <expr>;  A linguagem não escreve o tipo da variável: ele é INFERIDO
-        # do valor inicial e fica fixo a partir daí (tipagem estática com inferência).
+        """FORCE_FLOW x = <expr>;   A linguagem não escreve o tipo: ele é INFERIDO do valor inicial.
+
+        O tipo fica fixo a partir daí (tipagem estática com inferência).
+
+        Regras verificadas:
+          - o valor é analisado ANTES de declarar x (em 'FORCE_FLOW x = x;' o x da direita
+            precisa ser um x que já existia);
+          - o valor não pode ser THE_VOID (ex.: resultado de função sem retorno): ERRO, e x
+            recebe o tipo "erro";
+          - nome repetido no mesmo escopo é ERRO; nome que oculta outro de fora é AVISO.
+
+        Parâmetros:
+            nodo (dict): DeclaracaoVariavel {"Variavel", "Valor", "Linha", "Coluna"}.
+
+        Exemplo:  FORCE_FLOW total = base * taxa;   -> total: BALANCE (float)
+        """
         nome = nodo["Variavel"]
         tipo = self.visitar(nodo["Valor"])  # antes de declarar: 'FORCE_FLOW x = x;' não enxerga o novo x
         if tipo == "void":
@@ -772,8 +1701,19 @@ class AnalisadorSemantico(VisitanteAST):
         self.declarar(Simbolo(nome, "variavel", tipo, nodo["Linha"], nodo["Coluna"]))
 
     def visitar_Atribuicao(self, nodo):
-        # x = <expr>;  A variável precisa existir (num escopo visível) e o valor precisa caber no tipo dela.
-        # Atribuir não marca 'usado': escrever numa variável não é ler o valor dela.
+        """x = <expr>;   A variável precisa existir e o valor precisa caber no tipo dela.
+
+        Regras verificadas:
+          - x precisa estar declarada num escopo visível (senão ERRO + símbolo implícito);
+          - x não pode ser uma função;
+          - o tipo do valor precisa ser compatível (verificar_compatibilidade: iguais, ou int -> float).
+        Atribuir não marca 'usado': escrever numa variável não é ler o valor dela.
+
+        Parâmetros:
+            nodo (dict): Atribuicao {"Variavel", "Valor", "Linha", "Coluna"}.
+
+        Exemplo:  vidas = 2.5;   (vidas é KYBER_CRYSTAL) -> ERRO: tipos incompatíveis
+        """
         nome = nodo["Variavel"]
         tipo_valor = self.visitar(nodo["Valor"])
         simbolo = self.tabela.buscar(nome)
@@ -788,10 +1728,23 @@ class AnalisadorSemantico(VisitanteAST):
         self.verificar_compatibilidade(simbolo.tipo, tipo_valor, f"ao atribuir à variável '{nome}'", nodo["Valor"], nodo, "Valor")
 
     def visitar_DeclaracaoFuncao(self, nodo):
-        # COUNCIL_ORDER [TIPO] nome(params) { ... }
-        # Passos: (1) só no global; (2) resolve os tipos de retorno e dos parâmetros; (3) registra a
-        # função ANTES do corpo (permite recursão); (4) abre o escopo da função com os parâmetros;
-        # (5) analisa o corpo; (6) confere se todos os caminhos retornam; (7) grava a assinatura na AST.
+        """COUNCIL_ORDER [TIPO] nome(params) { ... }
+
+        Passos: (1) só no global; (2) resolve os tipos de retorno e dos parâmetros; (3) registra a
+        função ANTES do corpo (permite recursão); (4) abre o escopo da função com os parâmetros;
+        (5) analisa o corpo; (6) confere se todos os caminhos retornam; (7) grava a assinatura na AST.
+
+        Regras verificadas:
+          - COUNCIL_ORDER dentro de bloco é ERRO;
+          - tipo de retorno/parâmetro precisa ser um tipo (LIGHT/DARK não); parâmetro não pode ser THE_VOID;
+          - nome de função repetido e parâmetro repetido são ERRO (declaração duplicada);
+          - retorno DECLARADO e algum caminho sem BECOME_ONE: ERRO; retorno INFERIDO: só AVISO;
+          - sem nenhum BECOME_ONE, a função é THE_VOID.
+
+        Parâmetros:
+            nodo (dict): DeclaracaoFuncao {"Nome", "TipoRetorno", "Parametros", "Bloco", "Linha", "Coluna"}.
+                Ganha a chave "Assinatura", ex.: "(BALANCE (float), BALANCE (float)) -> BALANCE (float)".
+        """
         nome = nodo["Nome"]
         if self.tabela.escopo_atual.nivel > 0:
             self.erro(f"A função '{nome}' deve ser declarada no escopo global (COUNCIL_ORDER não pode ficar dentro de blocos).", nodo)
@@ -827,8 +1780,22 @@ class AnalisadorSemantico(VisitanteAST):
         nodo["Assinatura"] = funcao.descrever_tipo()
 
     def visitar_Retorno(self, nodo):
-        # BECOME_ONE <expr>;  Precisa estar dentro de uma função. Com retorno declarado, o valor
-        # precisa ser compatível. Sem retorno declarado, este BECOME_ONE ajuda a INFERIR o tipo.
+        """BECOME_ONE <expr>;   Precisa estar dentro de uma função.
+
+        Regras verificadas:
+          - fora de função: ERRO;
+          - com retorno DECLARADO: o valor precisa ser compatível (int -> float é aceito
+            e anotado em "Coercoes"; float -> int é ERRO);
+          - sem retorno declarado: o primeiro BECOME_ONE DEFINE o tipo (inferência); se outro
+            BECOME_ONE misturar int e float, o retorno é alargado para float; qualquer outra
+            diferença é ERRO.
+
+        Parâmetros:
+            nodo (dict): Retorno {"Valor", "Linha", "Coluna"}.
+
+        Exemplo:  COUNCIL_ORDER KYBER_CRYSTAL dobro(KYBER_CRYSTAL n) { BECOME_ONE n * 2.0; }
+                  -> ERRO: retorno BALANCE numa função KYBER_CRYSTAL
+        """
         tipo = self.visitar(nodo["Valor"])
         if not self.funcoes_ativas:
             self.erro("BECOME_ONE só pode ser usado dentro de uma função (COUNCIL_ORDER).", nodo)
@@ -842,9 +1809,18 @@ class AnalisadorSemantico(VisitanteAST):
             self.verificar_compatibilidade(funcao.tipo_retorno, tipo, f"no retorno da função '{funcao.nome}'", nodo["Valor"], nodo, "Valor")
 
     def visitar_CondicionalIf(self, nodo):
-        # TRUST_THE_FORCE (cond) { ... } FEEL_THE_DARK_SIDE { ... }
-        # A condição é avaliada no escopo de fora; cada bloco ganha um escopo próprio, então uma
-        # variável declarada dentro do if não existe depois dele (nem no else).
+        """TRUST_THE_FORCE (cond) { ... } FEEL_THE_DARK_SIDE { ... }
+
+        A condição é avaliada no escopo de fora; cada bloco ganha um escopo próprio, então uma
+        variável declarada dentro do if não existe depois dele (nem no else).
+
+        Regras verificadas:
+          - a condição precisa ser DESTINY (bool);
+          - os comandos dos blocos são analisados normalmente, cada bloco no seu escopo.
+
+        Parâmetros:
+            nodo (dict): CondicionalIf {"Condicao", "BlocoIf", "BlocoElse", "Linha", "Coluna"}.
+        """
         self.verificar_condicao(nodo["Condicao"], "TRUST_THE_FORCE")
         self.entrar_escopo(f"bloco if (linha {nodo['Linha']})")
         self.visitar_bloco(nodo["BlocoIf"])
@@ -855,10 +1831,20 @@ class AnalisadorSemantico(VisitanteAST):
             self.sair_escopo()
 
     def visitar_LacoFor(self, nodo):
-        # Escopo do cabeçalho (variável de controle) + escopo do corpo.
-        # TRAINING_ROUTINE (FORCE_FLOW i = 0; i WEAKER_THAN n; i = i + 1) { ... }
-        # 'i' vive no escopo do cabeçalho: é visível na condição, na atualização e no corpo,
-        # mas não depois do laço. O corpo tem escopo próprio, aninhado dentro do cabeçalho.
+        """TRAINING_ROUTINE (FORCE_FLOW i = 0; i WEAKER_THAN n; i = i + 1) { ... }
+
+        Escopo do cabeçalho (variável de controle) + escopo do corpo.
+        'i' vive no escopo do cabeçalho: é visível na condição, na atualização e no corpo,
+        mas não depois do laço. O corpo tem escopo próprio, aninhado dentro do cabeçalho.
+
+        Regras verificadas:
+          - a inicialização é uma declaração comum (tipo inferido);
+          - a condição precisa ser DESTINY (bool);
+          - a atualização é uma atribuição comum (o tipo precisa ser compatível).
+
+        Parâmetros:
+            nodo (dict): LacoFor {"Inicializacao", "Condicao", "Atualizacao", "Bloco", "Linha", "Coluna"}.
+        """
         self.entrar_escopo(f"for (linha {nodo['Linha']})")
         self.visitar(nodo["Inicializacao"])
         self.verificar_condicao(nodo["Condicao"], "TRAINING_ROUTINE")
@@ -869,17 +1855,40 @@ class AnalisadorSemantico(VisitanteAST):
         self.sair_escopo()
 
     def visitar_ChamadaFuncao(self, nodo):
-        # TRANSMIT_HOLO(<expr>);  Função embutida de saída: aceita qualquer tipo, exceto o resultado
-        # de uma função THE_VOID (não há valor a imprimir).
+        """TRANSMIT_HOLO(<expr>);   Função embutida de saída.
+
+        Regra verificada: aceita qualquer tipo, exceto o resultado de uma função THE_VOID
+        (não há valor a imprimir).
+
+        Parâmetros:
+            nodo (dict): ChamadaFuncao {"Funcao": "TRANSMIT_HOLO", "Argumento", "Linha", "Coluna"}.
+
+        Exemplo:  TRANSMIT_HOLO(anunciar("oi"));   (anunciar não tem BECOME_ONE) -> ERRO
+        """
         tipo = self.visitar(nodo["Argumento"])  # TRANSMIT_HOLO aceita qualquer tipo com valor
         if tipo == "void" and nodo["Argumento"]["TipoNodo"] == "ChamadaFuncaoUsuario":
             self.erro(f"A função '{nodo['Argumento']['Nome']}' não retorna valor (THE_VOID); não há o que transmitir com TRANSMIT_HOLO.", nodo["Argumento"])
 
     def visitar_ChamadaFuncaoUsuario(self, nodo):
-        # nome(args)  Funciona como comando e como expressão. Verifica, em ordem:
-        #   1. a função existe?  2. o nome é mesmo uma função (e não uma variável)?
-        #   3. a quantidade de argumentos bate?  4. o tipo de cada argumento é compatível com o parâmetro?
-        # O tipo da expressão é o tipo de retorno da função.
+        """nome(args)   Funciona como comando e como expressão.
+
+        Verifica, em ordem:
+          1. a função existe?  2. o nome é mesmo uma função (e não uma variável)?
+          3. a quantidade de argumentos bate?  4. o tipo de cada argumento é compatível com o parâmetro?
+        O tipo da expressão é o tipo de retorno da função. Argumento int em parâmetro
+        BALANCE é aceito e anotado em "Coercoes" ("Argumento 1": "int -> float"...).
+        Se a chamada é recursiva e o retorno ainda não foi inferido, gera um AVISO.
+
+        Parâmetros:
+            nodo (dict): ChamadaFuncaoUsuario {"Nome", "Argumentos", "Linha", "Coluna"}.
+
+        Retorna:
+            str: o tipo de retorno da função ("erro" se a chamada for inválida).
+
+        Exemplos:
+            dobro(1);        (dobro espera 2 argumentos) -> ERRO de quantidade
+            voar(1);         (não declarada)             -> ERRO; 'voar(2);' depois não repete
+        """
         nome = nodo["Nome"]
         tipos_args = [self.visitar(arg) for arg in nodo["Argumentos"]]  # erros nos argumentos aparecem mesmo se a função não existir
         simbolo = self.tabela.buscar(nome)
@@ -916,8 +1925,20 @@ class AnalisadorSemantico(VisitanteAST):
     # Os tipos sobem pela árvore: as folhas (literais/variáveis) dão o tipo, as operações combinam.
 
     def visitar_LiteralOuVariavel(self, nodo):
-        # Folha da árvore. Literal: o tipo vem do próprio token (5 -> int, 2.5 -> float, "a" -> string,
-        # LIGHT/DARK -> bool). Identificador: o tipo vem da tabela de símbolos.
+        """Folha da árvore: o tipo de um literal ou de uma variável.
+
+        Regras de tipo:
+          - literal: o tipo vem do próprio token (5 -> int, 2.5 -> float, "a" -> string,
+            LIGHT/DARK -> bool, THE_VOID -> void);
+          - palavra de tipo usada como valor (ex.: KYBER_CRYSTAL + 1): ERRO;
+          - identificador: o tipo vem da tabela de símbolos (tipo_do_identificador).
+
+        Parâmetros:
+            nodo (dict): LiteralOuVariavel {"Tipo": tipo do token, "Valor": lexema, "Linha", "Coluna"}.
+
+        Retorna:
+            str: o tipo interno (também gravado em nodo["TipoInferido"]).
+        """
         tipo_token, valor = nodo["Tipo"], nodo["Valor"]
         if tipo_token == "TOKEN_INT_LITERAL":
             tipo = "int"
@@ -939,8 +1960,16 @@ class AnalisadorSemantico(VisitanteAST):
         return tipo
 
     def tipo_do_identificador(self, nodo):
-        # Resolve uma variável usada numa expressão: precisa estar declarada e não pode ser uma função.
-        # Marca o símbolo como 'usado' (o valor foi lido).
+        """Resolve uma variável usada numa expressão: precisa estar declarada e não pode ser uma função.
+
+        Marca o símbolo como 'usado' (o valor foi lido), o que evita o aviso "nunca é lido".
+
+        Parâmetros:
+            nodo (dict): LiteralOuVariavel com "Tipo" == "TOKEN_IDENTIFIER".
+
+        Retorna:
+            str: o tipo da variável, ou "erro" se não declarada (vira símbolo implícito) ou se for função.
+        """
         nome = nodo["Valor"]
         simbolo = self.tabela.buscar(nome)
         if simbolo is None:
@@ -955,11 +1984,24 @@ class AnalisadorSemantico(VisitanteAST):
         return simbolo.tipo
 
     def visitar_OperacaoMatematica(self, nodo):
-        # + - * /   Regras de tipo:
-        #   string + string        -> string (concatenação; só o '+')
-        #   int  op int            -> int    (exceto '/', que dá float)
-        #   int  op float (ou inv.) -> float (o int sofre coerção, anotada em "Coercoes")
-        #   qualquer outra mistura -> ERRO
+        """+ - * /   Calcula o tipo de uma operação aritmética.
+
+        Regras de tipo:
+          string + string         -> string (concatenação; só o '+')
+          int  op int             -> int    (exceto '/', que dá float)
+          int  op float (ou inv.) -> float  (o int sofre coerção, anotada em "Coercoes")
+          qualquer outra mistura  -> ERRO (resultado "erro")
+          algum operando "erro"   -> "erro", sem nova mensagem (evita cascata)
+        Também acusa divisão por zero quando o divisor é o literal 0 ou 0.0.
+
+        Parâmetros:
+            nodo (dict): OperacaoMatematica {"Operador", "Esquerda", "Direita", "Linha", "Coluna"}.
+
+        Retorna:
+            str: o tipo do resultado (também gravado em nodo["TipoInferido"]).
+
+        Exemplo:  FORCE_FLOW x = nome * 2;   (nome é PROPHECY) -> ERRO: '*' entre PROPHECY e KYBER_CRYSTAL
+        """
         esq, dir_ = self.visitar(nodo["Esquerda"]), self.visitar(nodo["Direita"])
         op = nodo["Operador"]
         if TIPO_ERRO in (esq, dir_):
@@ -980,15 +2022,35 @@ class AnalisadorSemantico(VisitanteAST):
         return tipo
 
     def eh_zero(self, nodo):
-        # Só detecta divisão por zero com LITERAL (x / 0, x / 0.0). Com variável (x / y) o valor
-        # só é conhecido em tempo de execução, então não dá para checar aqui.
+        """Retorna (bool) True se o nodo é o literal numérico zero (0 ou 0.0).
+
+        Só detecta divisão por zero com LITERAL (x / 0, x / 0.0). Com variável (x / y) o valor
+        só é conhecido em tempo de execução, então não dá para checar aqui.
+
+        Parâmetros:
+            nodo (dict): o divisor.
+        """
         return (nodo["TipoNodo"] == "LiteralOuVariavel" and nodo["Tipo"] in ("TOKEN_INT_LITERAL", "TOKEN_FLOAT_LITERAL")
                 and float(nodo["Valor"]) == 0)
 
     def visitar_OperacaoRelacional(self, nodo):
-        # STRONGER_THAN (>) / WEAKER_THAN (<): só entre números (int/float, misturados ou não).
-        # EQUALS_THE_BALANCE (==) / DISCORD (!=): números entre si, ou dois valores do MESMO tipo
-        # (string com string, bool com bool). Nunca com THE_VOID. O resultado é sempre bool.
+        """Comparações: calcula o tipo (sempre bool) e confere os operandos.
+
+        Regras de tipo:
+          STRONGER_THAN (>) / WEAKER_THAN (<): só entre números (int/float, misturados ou não).
+          EQUALS_THE_BALANCE (==) / DISCORD (!=): números entre si, ou dois valores do MESMO tipo
+          (string com string, bool com bool). Nunca com THE_VOID.
+          int comparado com float: o int é anotado em "Coercoes".
+          O resultado é sempre bool, mesmo com erro (evita cascata).
+
+        Parâmetros:
+            nodo (dict): OperacaoRelacional {"Operador", "Esquerda", "Direita", "Linha", "Coluna"}.
+
+        Retorna:
+            str: "bool".
+
+        Exemplo:  vidas STRONGER_THAN "dez"   -> ERRO: '>' exige operandos numéricos
+        """
         esq, dir_ = self.visitar(nodo["Esquerda"]), self.visitar(nodo["Direita"])
         op = nodo["Operador"]
         if TIPO_ERRO not in (esq, dir_):
@@ -1003,8 +2065,18 @@ class AnalisadorSemantico(VisitanteAST):
         return "bool"
 
     def visitar_OperacaoLogica(self, nodo):
-        # ALLIANCE/AND (e) e DIVIDED/OR (ou): os dois lados precisam ser bool. O resultado é bool.
-        # Cada lado é checado separadamente, para a mensagem dizer qual operando está errado.
+        """ALLIANCE/AND (e) e DIVIDED/OR (ou): os dois lados precisam ser bool. O resultado é bool.
+
+        Cada lado é checado separadamente, para a mensagem dizer qual operando está errado.
+
+        Parâmetros:
+            nodo (dict): OperacaoLogica {"Operador", "Esquerda", "Direita", "Linha", "Coluna"}.
+
+        Retorna:
+            str: "bool".
+
+        Exemplo:  FORCE_FLOW ok = LIGHT ALLIANCE 3;   -> ERRO: o operando da direita é KYBER_CRYSTAL
+        """
         op = nodo["Operador"]
         for lado in ("Esquerda", "Direita"):
             tipo = self.visitar(nodo[lado])
@@ -1014,7 +2086,40 @@ class AnalisadorSemantico(VisitanteAST):
         return "bool"
 
 
+# =============================================================================
 # --- 4. GERADOR DE CÓDIGO INTERMEDIÁRIO (TAC: Three-Address Code) ---
+# =============================================================================
+#
+# Papel: traduzir a AST decorada para CÓDIGO DE TRÊS ENDEREÇOS, uma representação linear,
+# parecida com assembly, mas ainda independente de máquina. Cada instrução faz UMA operação
+# e usa no máximo três "endereços" (variáveis, literais ou temporários).
+#
+#     FORCE_FLOW d = (a + b) * c;     ->     t1 = a + b
+#                                            t2 = t1 * c
+#                                            d = t2
+#
+# Entrada : a AST decorada pelo semântico (+ a tabela de símbolos, para evitar colisão de nomes).
+# Saída   : lista de InstrucaoTAC (quádruplas op, dest, arg1, arg2), impressa por formatar_tac.
+#           Só roda se não houver nenhum erro.
+#
+# Decisões de projeto:
+#   - PÓS-ORDEM: numa expressão, os filhos são traduzidos antes do pai; o pai usa os
+#     operandos que os filhos devolveram. Assim a ordem das instruções respeita a
+#     precedência que já está codificada na forma da árvore.
+#   - TEMPORÁRIOS t1, t2, ...: cada operação binária guarda seu resultado num temporário
+#     NOVO (nunca reaproveitado). Variáveis e literais não geram instrução: são usados direto.
+#   - RÓTULOS .L1, .L2, ... e SALTOS: o TAC não tem blocos, então if/else e for viram
+#     'ifFalse cond goto rótulo' e 'goto rótulo'. O '.' evita colisão com nomes de funções.
+#   - FUNÇÕES: rótulo com o nome da função, corpo e 'return'. Chamadas viram 'param' (um
+#     por argumento, da esquerda para a direita) seguidos de 'call f, n'.
+#   - COERÇÕES: onde o semântico anotou "Coercoes" (int -> float), emite 't = int2float x'
+#     (ou troca o literal 2 por 2.0 direto, sem instrução).
+#   - ESCOPOS: como o TAC é plano, uma variável que oculta outra (shadowing) ganha um nome
+#     novo (base -> base_1), para não sobrescrever a de fora.
+#   - LAYOUT: primeiro o código global, terminado por 'halt'; depois as funções.
+#   - Este TAC NÃO é executado (quem executa é o interpretador, sobre a AST). Ele é o ponto
+#     de partida de um back-end: otimização, alocação de registradores e geração de código
+#     de máquina.
 
 # Cada instrução tem no máximo três endereços: destino, operando 1 e operando 2.
 #   operador (+ - * / > < == != and or): dest = arg1 op arg2
@@ -1028,10 +2133,23 @@ class AnalisadorSemantico(VisitanteAST):
 #   "ifFalse"  : ifFalse arg1 goto dest     (salta para dest se arg1 for falso)
 #   "print"    : print arg1                 (TRANSMIT_HOLO)
 #   "halt"     : fim do código global
+# A representação interna é uma QUÁDRUPLA (op, dest, arg1, arg2); campos não usados ficam None.
 InstrucaoTAC = namedtuple("InstrucaoTAC", ["op", "dest", "arg1", "arg2"])
 
 
 def formatar_tac(instrucao):
+    """Converte uma InstrucaoTAC para o texto legível, no formato da tabela acima.
+
+    Rótulos ficam na margem; as demais instruções são recuadas com 4 espaços.
+
+    Parâmetros:
+        instrucao (InstrucaoTAC): a quádrupla (op, dest, arg1, arg2).
+
+    Retorna:
+        str: ex.: InstrucaoTAC("+", "t1", "a", "b")         -> "    t1 = a + b"
+                  InstrucaoTAC("ifFalse", ".L1", "t1", None) -> "    ifFalse t1 goto .L1"
+                  InstrucaoTAC("label", ".L1", None, None)   -> ".L1:"
+    """
     op, dest, arg1, arg2 = instrucao
     if op == "label":
         return f"{dest}:"
@@ -1059,10 +2177,34 @@ def formatar_tac(instrucao):
 
 
 class GeradorTAC(VisitanteAST):
-    # Percorre a AST em pós-ordem: os filhos são visitados antes do nó que depende deles.
-    # Expressões devolvem o OPERANDO onde o resultado ficou (nome, literal ou temporário);
-    # comandos devolvem None. As instruções vão para a lista self.instrucoes.
+    """Fase 4: gera o código de três endereços (TAC) a partir da AST decorada.
+
+    Percorre a AST em pós-ordem: os filhos são visitados antes do nó que depende deles.
+    Expressões devolvem o OPERANDO onde o resultado ficou (nome, literal ou temporário);
+    comandos devolvem None. As instruções vão para a lista self.instrucoes.
+
+    Atributos:
+        instrucoes (list[InstrucaoTAC]): o código gerado, em ordem.
+        contador_temp (int): último número usado em t1, t2, ...
+        contador_rotulo (int): último número usado em .L1, .L2, ...
+        escopos (list[dict[str, str]]): pilha que traduz o nome no código-fonte para o nome
+            usado no TAC (diferente quando há shadowing: base -> base_1).
+        nomes_usados (set[str]): todos os nomes declarados pelo usuário, para que
+            temporários e renomeações nunca colidam com eles.
+
+    Uso:
+        gerador = GeradorTAC(tabela_simbolos)
+        gerador.gerar(ast)
+        gerador.imprimir()
+    """
+
     def __init__(self, tabela=None):
+        """Prepara um gerador vazio.
+
+        Parâmetros:
+            tabela (TabelaSimbolos | None): tabela do semântico; usada só para coletar os
+                nomes do usuário (todos os escopos do histórico) em nomes_usados.
+        """
         self.instrucoes = []
         self.contador_temp = 0
         self.contador_rotulo = 0
@@ -1074,22 +2216,44 @@ class GeradorTAC(VisitanteAST):
                 self.nomes_usados.update(escopo.simbolos)
 
     def gerar(self, ast):
+        """Ponto de entrada: gera o TAC do programa inteiro.
+
+        Parâmetros:
+            ast (dict): o nodo Programa já decorado pelo semântico.
+
+        Retorna:
+            list[InstrucaoTAC]: as instruções geradas.
+        """
         self.visitar(ast)
         return self.instrucoes
 
     def texto(self):
+        """Retorna (str) todo o TAC formatado, uma instrução por linha."""
         return "\n".join(formatar_tac(i) for i in self.instrucoes)
 
     def imprimir(self):
+        """Imprime o cabeçalho "--- Código Intermediário (TAC) ---" e o TAC formatado."""
         print("\n--- Código Intermediário (TAC) ---")
         print(self.texto())
 
     # --- Utilitários: emissão, temporários, rótulos e escopos ---
 
     def emitir(self, op, dest=None, arg1=None, arg2=None):
+        """Acrescenta uma instrução ao final do código.
+
+        Parâmetros:
+            op (str): operação ("+", "=", "param", "call", "ifFalse", "label"...).
+            dest (str | None): destino (variável/temporário) ou rótulo alvo.
+            arg1, arg2 (str | int | None): operandos (o significado depende de op; ver a tabela acima).
+        """
         self.instrucoes.append(InstrucaoTAC(op, dest, arg1, arg2))
 
     def novo_temp(self):
+        """Retorna (str) um temporário novo: "t1", "t2", ... (nunca reaproveitado).
+
+        Pula nomes que o usuário já usou: se o programa tem uma variável 't1', o primeiro
+        temporário vira 't2'.
+        """
         while True:
             self.contador_temp += 1
             nome = f"t{self.contador_temp}"
@@ -1097,18 +2261,33 @@ class GeradorTAC(VisitanteAST):
                 return nome
 
     def novo_rotulo(self):
+        """Retorna (str) um rótulo de salto novo: ".L1", ".L2", ..."""
         self.contador_rotulo += 1
         return f".L{self.contador_rotulo}"  # o '.' impede colisão com nomes de funções
 
     def entrar_escopo(self):
+        """Abre um escopo de nomes (bloco de função, if/else ou for)."""
         self.escopos.append({})
 
     def sair_escopo(self):
+        """Fecha o escopo de nomes atual: os nomes declarados nele deixam de valer."""
         self.escopos.pop()
 
     def declarar(self, nome):
-        # O TAC é uma lista plana, sem blocos: se o nome oculta (shadowing) outro visível,
-        # a nova variável recebe um nome único para não sobrescrever a de fora.
+        """Registra uma variável/parâmetro no escopo atual e devolve o nome que ela terá no TAC.
+
+        O TAC é uma lista plana, sem blocos: se o nome oculta (shadowing) outro visível,
+        a nova variável recebe um nome único para não sobrescrever a de fora.
+
+        Parâmetros:
+            nome (str): o nome no código-fonte.
+
+        Retorna:
+            str: o próprio nome, ou nome_1, nome_2... se houver shadowing.
+
+        Exemplo (testes/semantico_valido.txt):
+            FORCE_FLOW base = 10;  ...  { FORCE_FLOW base = 99; }   ->   base = 10  ...  base_1 = 99
+        """
         nome_tac = nome
         if any(nome in escopo for escopo in self.escopos):
             n = 1
@@ -1120,13 +2299,37 @@ class GeradorTAC(VisitanteAST):
         return nome_tac
 
     def resolver(self, nome):
+        """Traduz o nome usado no código para o nome no TAC (do escopo mais interno para fora).
+
+        Parâmetros:
+            nome (str): nome de variável/parâmetro no código-fonte.
+
+        Retorna:
+            str: o nome no TAC (ex.: "base_1" dentro do bloco com shadowing). Um nome que
+            não está em nenhum escopo volta sem mudança (não acontece em programas que
+            passaram no semântico, pois todo nome usado foi declarado antes).
+        """
         for escopo in reversed(self.escopos):
             if nome in escopo:
                 return escopo[nome]
         return nome
 
     def converter(self, nodo, chave, operando):
-        # Aplica a coerção int -> float que o analisador semântico anotou em nodo["Coercoes"][chave]
+        """Aplica a coerção int -> float que o analisador semântico anotou em nodo["Coercoes"][chave].
+
+        TAC gerado:
+          - sem anotação: nada (devolve o operando como veio);
+          - operando é literal inteiro: nada, só troca 2 por 2.0;
+          - caso contrário:   tN = int2float operando
+
+        Parâmetros:
+            nodo (dict): nodo que pode ter a chave "Coercoes" (operação, comando ou chamada).
+            chave (str): qual valor converter: "Esquerda", "Direita", "Valor" ou "Argumento N".
+            operando (str): onde o valor está (variável, literal ou temporário).
+
+        Retorna:
+            str: o operando já convertido (pode ser um temporário novo).
+        """
         if nodo.get("Coercoes", {}).get(chave) != "int -> float":
             return operando
         if re.fullmatch(r"\d+", operando):
@@ -1136,6 +2339,14 @@ class GeradorTAC(VisitanteAST):
         return temp
 
     def gerar_bloco(self, comandos):
+        """Gera o TAC de uma lista de comandos, em ordem.
+
+        Uma chamada de função usada como COMANDO (ex.: 'anunciar("fim");') é tratada à parte:
+        ninguém lê o retorno, então não se cria temporário ('call anunciar, 1', sem 't = ').
+
+        Parâmetros:
+            comandos (list[dict]): os comandos do bloco.
+        """
         for comando in comandos:
             if comando["TipoNodo"] == "ChamadaFuncaoUsuario":
                 self.gerar_chamada(comando, usa_valor=False)  # chamada solta: ninguém lê o retorno
@@ -1145,8 +2356,19 @@ class GeradorTAC(VisitanteAST):
     # --- Programa e funções ---
 
     def visitar_Programa(self, nodo):
-        # Código global primeiro, terminado por 'halt'; as funções vêm depois.
-        # Assim a execução nunca "cai" dentro do corpo de uma função.
+        """Gera o programa: código global primeiro, terminado por 'halt'; as funções vêm depois.
+
+        Assim a execução nunca "cai" dentro do corpo de uma função.
+
+        TAC gerado:
+            <comandos globais, na ordem do código>
+            halt
+            <função 1>
+            <função 2> ...
+
+        Parâmetros:
+            nodo (dict): {"TipoNodo": "Programa", "Corpo": [...]}
+        """
         funcoes = [c for c in nodo["Corpo"] if c["TipoNodo"] == "DeclaracaoFuncao"]
         globais = [c for c in nodo["Corpo"] if c["TipoNodo"] != "DeclaracaoFuncao"]
         self.gerar_bloco(globais)
@@ -1155,23 +2377,82 @@ class GeradorTAC(VisitanteAST):
             self.visitar(funcao)
 
     def visitar_DeclaracaoFuncao(self, nodo):
+        """COUNCIL_ORDER [TIPO] f(params) { corpo }
+
+        TAC gerado:
+            f:
+                <corpo>
+                return          (só se a última instrução do corpo ainda não for um return)
+
+        Os parâmetros são declarados num escopo novo; o TAC não diz COMO eles chegam
+        (pilha, registradores...): isso é decisão do back-end.
+
+        Exemplo (testes/tac_funcoes.txt):
+            COUNCIL_ORDER KYBER_CRYSTAL soma(KYBER_CRYSTAL a, KYBER_CRYSTAL b) { BECOME_ONE a + b; }
+            ->  soma:
+                    t4 = a + b
+                    return t4
+
+        Parâmetros:
+            nodo (dict): DeclaracaoFuncao.
+        """
         self.emitir("label", nodo["Nome"])
         self.entrar_escopo()
         for parametro in nodo["Parametros"]:
             self.declarar(parametro["Nome"])
         self.gerar_bloco(nodo["Bloco"])
         self.sair_escopo()
+        # Se o corpo termina num if, a última instrução é um rótulo: o caminho que pula o if
+        # precisa de um 'return' para não seguir para a função de baixo
         if not self.instrucoes or self.instrucoes[-1].op != "return":
             self.emitir("return")  # return implícito (função sem BECOME_ONE no final)
 
     def visitar_Retorno(self, nodo):
+        """BECOME_ONE <expr>;
+
+        TAC gerado:
+            <código da expressão>
+            [tN = int2float v]      (se a função é BALANCE e o valor é int)
+            return v
+
+        Parâmetros:
+            nodo (dict): Retorno {"Valor", ...}.
+        """
         valor = self.visitar(nodo["Valor"])
         valor = self.converter(nodo, "Valor", valor)
         self.emitir("return", arg1=valor)
 
     def gerar_chamada(self, nodo, usa_valor):
-        # Como no slide da aula 12: cada argumento é avaliado, da esquerda para a direita,
-        # e logo emitido com 'param'. Depois vem o 'call' com o nº de argumentos.
+        """Gera o TAC de uma chamada de função do usuário.
+
+        Como no slide da aula 12: cada argumento é avaliado, da esquerda para a direita,
+        e logo emitido com 'param'. Depois vem o 'call' com o nº de argumentos.
+
+        TAC gerado (f(e1, e2)):
+            <código de e1>
+            param v1
+            <código de e2>
+            param v2
+            tN = call f, 2        (ou só 'call f, 2' se usa_valor=False)
+
+        Chamada aninhada, soma(x, soma(1, 2)) em testes/tac_funcoes.txt:
+            param x               <- 1º argumento da externa: é variável, não gera código
+            param 1               <- estas 3 linhas são a chamada interna inteira,
+            param 2               <- ou seja, o "código de e2" da chamada externa
+            t2 = call soma, 2     <-
+            param t2              <- 2º argumento da externa
+            t3 = call soma, 2
+        Funciona porque 'call f, n' consome os n 'param' MAIS RECENTES (como numa pilha):
+        a chamada interna usa 1 e 2, e sobram x e t2 para a externa.
+
+        Parâmetros:
+            nodo (dict): ChamadaFuncaoUsuario {"Nome", "Argumentos", ...}.
+            usa_valor (bool): True quando a chamada está numa expressão (o retorno vai para um
+                temporário); False quando é um comando solto.
+
+        Retorna:
+            str | None: o temporário com o retorno, ou None se usa_valor=False.
+        """
         for i, arg in enumerate(nodo["Argumentos"], start=1):
             valor = self.visitar(arg)
             valor = self.converter(nodo, f"Argumento {i}", valor)
@@ -1181,30 +2462,87 @@ class GeradorTAC(VisitanteAST):
         return destino
 
     def visitar_ChamadaFuncaoUsuario(self, nodo):
+        """Chamada de função dentro de uma expressão: o retorno vai para um temporário.
+
+        Parâmetros:
+            nodo (dict): ChamadaFuncaoUsuario.
+
+        Retorna:
+            str: o temporário com o valor de retorno (ex.: "t1" em 't1 = call fatorial, 1').
+        """
         return self.gerar_chamada(nodo, usa_valor=True)
 
     # --- Comandos ---
 
     def visitar_DeclaracaoVariavel(self, nodo):
+        """FORCE_FLOW x = <expr>;
+
+        TAC gerado:
+            <código da expressão>
+            [tN = int2float v]       (se o semântico anotou coerção)
+            x = v                    (x pode virar x_1 se houver shadowing)
+
+        Exemplo:  FORCE_FLOW d = (a + b) * c;   ->   t1 = a + b ; t2 = t1 * c ; d = t2
+
+        Parâmetros:
+            nodo (dict): DeclaracaoVariavel {"Variavel", "Valor", ...}.
+        """
         valor = self.visitar(nodo["Valor"])  # antes de declarar: 'FORCE_FLOW x = x;' usa o x de fora
         valor = self.converter(nodo, "Valor", valor)
         self.emitir("=", self.declarar(nodo["Variavel"]), valor)
 
     def visitar_Atribuicao(self, nodo):
+        """x = <expr>;
+
+        TAC gerado:
+            <código da expressão>
+            [tN = int2float v]       (ex.: total = base, com total BALANCE e base KYBER_CRYSTAL)
+            x = v                    (x é o nome no TAC da variável visível, via resolver)
+
+        Parâmetros:
+            nodo (dict): Atribuicao {"Variavel", "Valor", ...}.
+        """
         valor = self.visitar(nodo["Valor"])
         valor = self.converter(nodo, "Valor", valor)
         self.emitir("=", self.resolver(nodo["Variavel"]), valor)
 
     def visitar_ChamadaFuncao(self, nodo):
-        # TRANSMIT_HOLO(expr);
+        """TRANSMIT_HOLO(expr);
+
+        TAC gerado:
+            <código da expressão>
+            print v
+
+        Parâmetros:
+            nodo (dict): ChamadaFuncao {"Argumento", ...}.
+        """
         valor = self.visitar(nodo["Argumento"])
         self.emitir("print", arg1=valor)
 
     def visitar_CondicionalIf(self, nodo):
+        """TRUST_THE_FORCE (cond) { A } [FEEL_THE_DARK_SIDE { B }]
+
+        TAC gerado, sem else:           com else:
+            <código de cond>                <código de cond>
+            ifFalse c goto .Lfim            ifFalse c goto .Lelse
+            <A>                             <A>
+          .Lfim:                            goto .Lfim       (quem fez o if pula o else)
+                                          .Lelse:
+                                            <B>
+                                          .Lfim:
+
+        Exemplo (testes/tac_controle.txt):
+            TRUST_THE_FORCE (n STRONGER_THAN 2) {...} FEEL_THE_DARK_SIDE {...}
+            ->  t1 = n > 2 ; ifFalse t1 goto .L1 ; print n ; goto .L2 ; .L1: ; print 0 ; .L2:
+
+        Parâmetros:
+            nodo (dict): CondicionalIf {"Condicao", "BlocoIf", "BlocoElse", ...}.
+        """
         condicao = self.visitar(nodo["Condicao"])
         tem_else = nodo["BlocoElse"] is not None
         rotulo_else = self.novo_rotulo() if tem_else else None
         rotulo_fim = self.novo_rotulo()
+        # Condição falsa: salta para o else (se houver) ou direto para o fim
         self.emitir("ifFalse", rotulo_else or rotulo_fim, condicao)
 
         self.entrar_escopo()
@@ -1220,10 +2558,32 @@ class GeradorTAC(VisitanteAST):
         self.emitir("label", rotulo_fim)
 
     def visitar_LacoFor(self, nodo):
+        """TRAINING_ROUTINE (init; cond; passo) { corpo }
+
+        TAC gerado:
+            <init>                       (executa uma vez)
+          .Lini:
+            <código de cond>             (reavaliada a cada volta)
+            ifFalse c goto .Lfim
+            <corpo>
+            <passo>
+            goto .Lini
+          .Lfim:
+
+        Exemplo (testes/tac_controle.txt):
+            TRAINING_ROUTINE (FORCE_FLOW i = 0; i WEAKER_THAN n; i = i + 1) { TRANSMIT_HOLO(i); }
+            ->  i = 0 ; .L3: ; t2 = i < n ; ifFalse t2 goto .L4 ; print i ;
+                t3 = i + 1 ; i = t3 ; goto .L3 ; .L4:
+
+        Parâmetros:
+            nodo (dict): LacoFor {"Inicializacao", "Condicao", "Atualizacao", "Bloco", ...}.
+        """
         rotulo_ini = self.novo_rotulo()
         rotulo_fim = self.novo_rotulo()
         self.entrar_escopo()  # cabeçalho: a variável de controle vive aqui
         self.visitar(nodo["Inicializacao"])
+        # O rótulo vem DEPOIS da inicialização e ANTES da condição: o goto do fim do corpo
+        # volta para reavaliar a condição, sem reinicializar a variável
         self.emitir("label", rotulo_ini)
         condicao = self.visitar(nodo["Condicao"])
         self.emitir("ifFalse", rotulo_fim, condicao)
@@ -1238,12 +2598,43 @@ class GeradorTAC(VisitanteAST):
     # --- Expressões ---
 
     def visitar_LiteralOuVariavel(self, nodo):
+        """Folha da expressão: NÃO gera instrução; devolve o próprio operando.
+
+        Parâmetros:
+            nodo (dict): LiteralOuVariavel {"Tipo", "Valor", ...}.
+
+        Retorna:
+            str: o nome da variável no TAC (via resolver) ou o literal como está no código
+            (ex.: "5", "2.5", '"Yoda"' com as aspas, "LIGHT").
+        """
         if nodo["Tipo"] == "TOKEN_IDENTIFIER":
             return self.resolver(nodo["Valor"])
         return nodo["Valor"]  # literal (inteiro, float, string com aspas, LIGHT/DARK): é a própria folha
 
     def gerar_binaria(self, nodo):
-        # Pós-ordem: esquerda, direita e só então a operação, que ganha um temporário novo
+        """Operação binária (matemática, relacional ou lógica): o coração da pós-ordem.
+
+        Pós-ordem: esquerda, direita e só então a operação, que ganha um temporário novo.
+        Os operadores por extenso viram símbolos: STRONGER_THAN -> '>', ALLIANCE -> 'and'...
+
+        TAC gerado (e1 op e2):
+            <código de e1>
+            <código de e2>
+            [tA = int2float v1]      (coerções anotadas pelo semântico)
+            [tB = int2float v2]
+            tN = v1 op v2
+
+        Exemplo: (a + b) * c
+            visita '*': visita esquerda '+': a -> "a", b -> "b", emite  t1 = a + b
+                        visita direita: c -> "c"
+                        emite  t2 = t1 * c          e devolve "t2"
+
+        Parâmetros:
+            nodo (dict): OperacaoMatematica, OperacaoRelacional ou OperacaoLogica.
+
+        Retorna:
+            str: o temporário com o resultado.
+        """
         esquerda = self.visitar(nodo["Esquerda"])
         direita = self.visitar(nodo["Direita"])
         esquerda = self.converter(nodo, "Esquerda", esquerda)
@@ -1253,30 +2644,104 @@ class GeradorTAC(VisitanteAST):
         self.emitir(operador, temp, esquerda, direita)
         return temp
 
+    # Os três tipos de operação binária geram TAC do mesmo jeito: o Visitor despacha
+    # visitar_OperacaoMatematica/Relacional/Logica para o mesmo método
     visitar_OperacaoMatematica = gerar_binaria
     visitar_OperacaoRelacional = gerar_binaria
     visitar_OperacaoLogica = gerar_binaria
 
 
+# =============================================================================
 # --- 5. INTERPRETADOR (Para executar a AST e gerar o Holograma) ---
+# =============================================================================
+#
+# Papel: EXECUTAR o programa, percorrendo a AST decorada (interpretador "tree-walking").
+# Não executa o TAC: o TAC é a ponte para um futuro back-end; o interpretador é o que faz
+# o programa rodar hoje.
+#
+# Entrada : a AST decorada (só chega aqui se não houve nenhum erro).
+# Saída   : as linhas "📡 [HOLOGRAMA]: valor" impressas por TRANSMIT_HOLO.
+#
+# Decisões de projeto:
+#   - Valores JediLang viram valores Python: KYBER_CRYSTAL -> int, BALANCE -> float,
+#     PROPHECY -> str (sem as aspas), LIGHT/DARK -> True/False.
+#   - MEMÓRIA: um único dicionário nome -> valor. Uma declaração de função também é
+#     guardada nele (nome -> nodo DeclaracaoFuncao) quando o comando é executado.
+#   - CHAMADA DE FUNÇÃO: os argumentos são avaliados antes de tudo; os parâmetros são
+#     gravados na memória, guardando o valor antigo de nomes iguais, e restaurados no fim.
+#     Isso permite recursão (fatorial(n - 1) não estraga o n de quem chamou).
+#   - BECOME_ONE é a exceção RetornoFuncao: ela "pula" para fora de quantos if/for houver
+#     dentro do corpo e é capturada em chamar_funcao, que devolve o valor.
+#   - Coerções anotadas pelo semântico: só a do retorno precisa ser aplicada aqui; nas
+#     contas, o Python já mistura int e float sozinho, e '/' já é divisão real.
+#   - Limitação: blocos não criam escopo na memória. Uma variável declarada dentro de um
+#     if/for/função continua existindo depois, e um shadowing num bloco sobrescreve a
+#     variável de fora (o TAC trata isso renomeando; o interpretador não).
 
 class RetornoFuncao(Exception):
-    # BECOME_ONE: interrompe o corpo da função (mesmo dentro de if/for) e leva o valor de volta
+    """Exceção usada para implementar BECOME_ONE.
+
+    BECOME_ONE interrompe o corpo da função (mesmo dentro de if/for) e leva o valor de volta.
+    Usar exceção evita ter que propagar um "já retornei" manualmente por todos os níveis
+    de execução: o Python desempilha tudo até o try de chamar_funcao.
+
+    Atributos:
+        valor: o valor calculado no BECOME_ONE (int, float, str ou bool).
+    """
+
     def __init__(self, valor):
+        """Parâmetros:
+            valor: o valor de retorno, já com a coerção int -> float aplicada se necessário.
+        """
         self.valor = valor
 
 
 class InterpretadorJedilang:
+    """Fase 5: executa a AST decorada, comando a comando.
+
+    Atributos:
+        ast (dict): o nodo Programa.
+        memoria (dict[str, object]): variáveis (nome -> valor) e funções declaradas
+            (nome -> nodo DeclaracaoFuncao), num único espaço de nomes.
+
+    Uso:
+        InterpretadorJedilang(ast).executar()
+    """
+
     def __init__(self, ast):
+        """Parâmetros:
+            ast (dict): a AST que passou por todas as verificações (sem erros).
+        """
         self.ast = ast
         self.memoria = {}
 
     def executar(self):
+        """Imprime o cabeçalho da execução e executa os comandos globais em ordem.
+
+        Declarações de função não executam o corpo: só registram a função na memória.
+        """
         print("\n---  Executando JediLang ---")
         for statement in self.ast.get("Corpo", []):
             self.executar_statement(statement)
 
     def executar_statement(self, nodo):
+        """Executa um comando.
+
+        Comportamento por tipo de nodo:
+          - DeclaracaoFuncao: guarda o nodo na memória com o nome da função;
+          - ChamadaFuncaoUsuario (como comando): chama e descarta o retorno;
+          - Retorno: avalia, aplica a coerção int -> float se anotada e lança RetornoFuncao;
+          - DeclaracaoVariavel / Atribuicao: avalia o valor e grava na memória;
+          - ChamadaFuncao (TRANSMIT_HOLO): imprime "📡 [HOLOGRAMA]: valor";
+          - CondicionalIf: executa BlocoIf ou BlocoElse conforme a condição;
+          - LacoFor: inicializa; enquanto a condição for verdadeira, executa o corpo e o passo.
+
+        Parâmetros:
+            nodo (dict): o comando a executar.
+
+        Lança:
+            RetornoFuncao: ao executar um BECOME_ONE.
+        """
         tipo = nodo.get("TipoNodo")
 
         if tipo == "DeclaracaoFuncao":
@@ -1293,6 +2758,8 @@ class InterpretadorJedilang:
             raise RetornoFuncao(valor)
 
         elif tipo == "DeclaracaoVariavel" or tipo == "Atribuicao":
+            # Em tempo de execução, declarar e atribuir são a mesma coisa: gravar na memória única
+            # (o semântico já garantiu que a variável existe e que o tipo é compatível)
             nome_var = nodo["Variavel"]
             valor = self.avaliar_expressao(nodo["Valor"])
             self.memoria[nome_var] = valor
@@ -1311,6 +2778,8 @@ class InterpretadorJedilang:
                     self.executar_statement(stmt)
 
         elif tipo == "LacoFor":
+            # Mesma ordem do for do C: inicializa uma vez; testa a condição antes de cada volta;
+            # executa o corpo e, depois dele, o passo
             self.executar_statement(nodo["Inicializacao"])
             while self.avaliar_expressao(nodo["Condicao"]):
                 for stmt in nodo["Bloco"]:
@@ -1318,7 +2787,26 @@ class InterpretadorJedilang:
                 self.executar_statement(nodo["Atualizacao"])
 
     def chamar_funcao(self, nodo):
-        # Executa uma função do usuário e devolve o valor do BECOME_ONE (ou None se não houver)
+        """Executa uma função do usuário e devolve o valor do BECOME_ONE (ou None se não houver).
+
+        Passos: (1) acha a declaração na memória; (2) confere a quantidade de argumentos;
+        (3) avalia os argumentos; (4) grava os parâmetros, guardando os valores antigos de
+        nomes iguais; (5) executa o corpo até o fim ou até um RetornoFuncao; (6) restaura
+        a memória (no finally, então também acontece quando houve BECOME_ONE).
+
+        Parâmetros:
+            nodo (dict): ChamadaFuncaoUsuario {"Nome", "Argumentos", ...}.
+
+        Retorna:
+            o valor do BECOME_ONE (int, float, str, bool) ou None para função sem retorno.
+
+        Lança:
+            RuntimeError: função inexistente ou nº de argumentos errado. Nunca acontece
+            num programa que passou pelo semântico; é só uma rede de segurança.
+
+        Exemplo: em fatorial(3) -> fatorial(2) -> fatorial(1), cada chamada guarda o n de
+        quem chamou em 'estado_anterior' e o devolve ao terminar.
+        """
         nome_func = nodo["Nome"]
 
         if nome_func not in self.memoria or self.memoria[nome_func].get("TipoNodo") != "DeclaracaoFuncao":
@@ -1379,11 +2867,30 @@ class InterpretadorJedilang:
         return valor_retorno
 
     def avaliar_expressao(self, nodo):
+        """Calcula o valor de uma expressão (recursivamente, filhos antes do pai).
+
+        Mapeamento para Python:
+          - literais: "5" -> 5, "2.5" -> 2.5, '"Yoda"' -> 'Yoda' (sem aspas), LIGHT/DARK -> True/False;
+          - variável: valor guardado na memória;
+          - chamada de função: valor do BECOME_ONE;
+          - + - * /  ->  operadores do Python ('/' é divisão real; '+' de strings concatena);
+          - STRONGER_THAN/WEAKER_THAN/EQUALS_THE_BALANCE/DISCORD -> > < == !=;
+          - ALLIANCE/AND -> and, DIVIDED/OR -> or.
+
+        Parâmetros:
+            nodo (dict): qualquer nodo de expressão.
+
+        Retorna:
+            int | float | str | bool | None: o valor calculado (None se o nodo não for reconhecido).
+
+        Exemplo:  (a + b) * c  com a = 5, b = 3, c = 2  ->  16
+        """
         tipo = nodo.get("TipoNodo")
 
         if tipo == "LiteralOuVariavel":
             val = nodo["Valor"]
             if nodo["Tipo"] == "TOKEN_IDENTIFIER":
+                # O texto de erro é só uma rede de segurança: o semântico já garante que a variável existe
                 return self.memoria.get(val, f"Erro: Variável '{val}' não existe")
             elif nodo["Tipo"] == "TOKEN_INT_LITERAL":
                 return int(val)
@@ -1429,7 +2936,23 @@ class InterpretadorJedilang:
         return None
 
 
+# =============================================================================
 # --- 6. EXECUÇÃO PRINCIPAL ---
+# =============================================================================
+#
+# O "main" do compilador: lê o arquivo e encadeia as fases, com uma porta entre elas.
+#
+#   léxico -> sintático            sempre rodam (para mostrar todos os erros desses níveis)
+#   semântico                      só se léxico + sintático não tiveram ERROS
+#   diagnósticos                   impressos aqui (erros e avisos de todas as fases juntos)
+#   TAC e interpretador            só se não houver nenhum ERRO (avisos não bloqueiam)
+#   AST e tabela de símbolos       sempre impressas no final (para estudo/depuração)
+#
+# Por que o semântico espera o sintático estar limpo: com erro sintático, o modo pânico
+# descarta comandos, e a AST fica incompleta. Uma variável cuja declaração foi descartada
+# geraria um falso "não declarada", e assim por diante.
+#
+# Código de saída do processo: 0 sem erros, 1 com erros (útil para scripts e testes).
 
 nome_arquivo = sys.argv[1] if len(sys.argv) > 1 else "codigo.txt"
 # Se não existir a partir da pasta atual, procura na pasta do próprio Jedilang.py
@@ -1477,8 +3000,12 @@ if diagnosticos.total_erros() == 0:
     try:
         interpretador.executar()
     except Exception as erro:
-        # O programa passou na análise semântica, mas usa algo que o interpretador ainda não executa
-        # (ex.: chamada de função dentro de expressão, BECOME_ONE, TRUST_THE_FORCE)
+        # Rede de segurança: o programa passou na análise semântica, mas falhou ao executar.
+        # Antes das correções no interpretador (feitas junto com o gerador de TAC), isso acontecia
+        # com construções que ele ainda não executava (chamada de função dentro de expressão,
+        # BECOME_ONE, TRUST_THE_FORCE); hoje todas são suportadas. O que ainda cai aqui são erros que só aparecem em tempo de
+        # execução, como divisão por zero com variável (ZeroDivisionError) ou recursão infinita
+        # (RecursionError). A mensagem impressa é a mesma de antes.
         print(f"\n[INTERPRETADOR] Execução interrompida: construção ainda não suportada na execução ({type(erro).__name__}: {erro}).")
 else:
     print("\nExecução cancelada: o programa contém erros.")
@@ -1490,4 +3017,5 @@ print(json.dumps(arvore_sintatica, indent=4, ensure_ascii=False))
 if tabela_simbolos:
     tabela_simbolos.imprimir()
 
+# Código de saída: 1 se houve algum ERRO (avisos não contam), 0 caso contrário
 sys.exit(1 if diagnosticos.total_erros() else 0)

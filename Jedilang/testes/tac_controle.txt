@@ -1,4 +1,4 @@
-/* TAC de controle de fluxo: if/else e for viram rotulos e saltos (ifFalse / goto) */
+/* TAC de controle de fluxo: if/else e for viram rotulos e saltos (ifFalse / goto). A execucao imprime 3 (if) e depois 0, 1, 2 (for) */
 FORCE_FLOW n = 3;
 
 TRUST_THE_FORCE (n STRONGER_THAN 2) {

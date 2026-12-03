@@ -1,5 +1,5 @@
 /* TAC de funcoes: definicao (rotulo + corpo + return), param/call,
-   chamada aninhada como argumento e chamada solta (sem temporario) */
+   chamada aninhada como argumento e chamada solta (sem temporario). Esperado: 0 erros, 1 aviso (y nunca lido), imprime fim */
 COUNCIL_ORDER KYBER_CRYSTAL soma(KYBER_CRYSTAL a, KYBER_CRYSTAL b) {
     BECOME_ONE a + b;
 }

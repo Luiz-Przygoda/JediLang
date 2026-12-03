@@ -1,5 +1,5 @@
 /* Teste do slide da aula 12: d = (a + b) * c
-   O TAC deve decompor a expressao em t1 = a + b, t2 = t1 * c, d = t2 */
+   O TAC deve decompor a expressao em t1 = a + b, t2 = t1 * c, d = t2 (pos-ordem), e a execucao imprime 16 */
 FORCE_FLOW a = 5;
 FORCE_FLOW b = 3;
 FORCE_FLOW c = 2;

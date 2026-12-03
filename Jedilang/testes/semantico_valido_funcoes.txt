@@ -1,5 +1,5 @@
-/* Semanticamente correto: DESTINY (bool) declaravel e chamadas de funcao dentro de expressoes.
-   Passa na analise semantica; a EXECUCAO destas construcoes ainda nao e suportada pelo interpretador. */
+/* Semanticamente correto: DESTINY (bool) declaravel, recursao (fatorial) e chamadas de funcao dentro de expressoes.
+   Esperado: 0 erros; gera TAC (param/call/return) e o interpretador executa e imprime 120.5 (fatorial(5) + 0.5). */
 FORCE_FLOW nome = "Yoda";
 COUNCIL_ORDER KYBER_CRYSTAL fatorial(KYBER_CRYSTAL n) {
     TRUST_THE_FORCE (n WEAKER_THAN 2) {

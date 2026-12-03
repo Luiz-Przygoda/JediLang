@@ -6,3 +6,11 @@ TRANSMIT_HOLO(b;
 FORCE_FLOW d = 5;
 TRANSMIT_HOLO("sem fechar);
 FORCE_FLOW e = 6;
+
+/* Teste de erros lexicos e sintaticos.
+   (Este comentario fica no FIM do arquivo para nao mudar os numeros de linha dos erros.)
+   Linha 1: falta ';'            Linha 2: falta a expressao      Linha 4: simbolo '$' desconhecido (lexico)
+   Linha 5: falta ')'            Linha 7: string sem fechar (lexico)
+   Esperado: 5 erros. O parser se recupera em modo panico e continua: as linhas 3, 6 e 8 sao lidas
+   normalmente. Os erros sintaticos causados pelo '$' e pela string sem fechar NAO sao repetidos
+   (lacunas lexicas). Como ha erros, o semantico, o TAC e a execucao NAO rodam. */
